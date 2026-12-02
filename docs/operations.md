@@ -21,7 +21,8 @@ contracts](deployment-validation.md).
 The legacy `scripts/status.ps1` remains available for a short console view of
 the current connection and latest lifecycle run.
 
-The receiver validates declared notification field types before processing. Missing change types, mismatched `clientState` and empty alert IDs do not reach alert lookup or delivery. Identical normalized notifications in one batch are processed once; separate webhook requests can still deliver the same alert more than once. Acknowledging a request does not establish Teams receipt. A failed lifecycle renewal explicitly fails the workflow even if its warning relay succeeds.
+Use [notification evidence](notification-evidence.md) to identify which action
+ran, diagnose destination or consent problems, and check Teams before replay.
 
 ## Rerun and recover
 

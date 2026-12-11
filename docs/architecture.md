@@ -9,7 +9,7 @@
 | Key Vault | Persist a random Graph notification clientState across deployments | Selected provisioning operator has secret get/set access | One 256-bit secret |
 | Teams connection | Deliver alert messages to the selected channel | User-authorized connector identity | Channel destination and connection status |
 
-The alert workflow exposes an HTTP callback URL for Graph notifications and acknowledges the validation handshake quickly. The lifecycle workflow sends renewal warnings to that endpoint. Both workflows are Azure Logic App Consumption resources in the selected resource group.
+The alert workflow exposes an HTTP callback URL for Graph notifications and acknowledges the validation handshake quickly. The lifecycle workflow sends renewal warnings to that endpoint. Both workflows are Azure Logic App Consumption resources in the selected resource group. See [notification evidence](notification-evidence.md) for the validation, processing, and delivery boundaries.
 
 ## Trust boundaries
 

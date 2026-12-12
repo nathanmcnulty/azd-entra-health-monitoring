@@ -60,7 +60,44 @@ jobs:
           Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force
           ./scripts/Test-Repository.ps1 -BicepPath (Join-Path $env:AZURE_CONFIG_DIR 'bin/bicep')
       - name: Run all M21 offline regressions
+        shell: bash
         run: |
+          set -euo pipefail
           python3 --version
-          python3 -B -m unittest discover -s tests -p 'test_m21*.py'
-          if ($LASTEXITCODE -ne 0) { throw 'M21 offline regressions failed.' }
+          python3 -B - <<'PY'
+          import os
+          import sys
+          import unittest
+
+          required_modules = {
+              "test_m21_delete_monitor",
+              "test_m21_native",
+              "test_m21_readiness",
+              "test_m21_recovery_baseline",
+              "test_m21_schema_identity",
+          }
+
+
+          def test_modules(suite):
+              for test in suite:
+                  if isinstance(test, unittest.TestSuite):
+                      yield from test_modules(test)
+                  else:
+                      yield type(test).__module__
+
+
+          suite = unittest.defaultTestLoader.discover("tests", pattern="test_m21*.py")
+          missing = sorted(required_modules.difference(test_modules(suite)))
+          if missing:
+              sys.exit("No M21 tests discovered in: " + ", ".join(missing))
+          result = unittest.TextTestRunner().run(suite)
+          expected_skips = (
+              ["test_m21_native.NativeTests.test_real_windows_owned_job_with_inert_child"]
+              if os.name != "nt" else []
+          )
+          skipped = sorted(test.id() for test, _ in result.skipped)
+          if skipped != expected_skips:
+              sys.exit(f"Unexpected M21 skip report. Expected {expected_skips}, observed {skipped}.")
+          if not result.wasSuccessful() or result.expectedFailures or result.testsRun <= len(skipped):
+              sys.exit("M21 offline regressions did not complete successfully.")
+          PY

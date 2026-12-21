@@ -20,7 +20,7 @@ Install:
 - [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli)
 - PowerShell 7.6 or later on Windows
 
-Use an Azure operator who can select or create the resource group and complete the Teams connection setup. Some environments already have the required Microsoft Graph permissions consented. If Graph consent has not been completed previously, the deployment may require a **Global Administrator or Privileged Role Administrator**. Review [identity and authentication](docs/identity-and-authentication.md) for the exact permissions and setup behavior.
+Before `azd up`, confirm the selected Azure tenant and subscription, the operator’s Azure resource and Key Vault access, and the delegated Azure CLI Graph context for role assignment. Assigning Microsoft Graph application roles requires a **Privileged Role Administrator or Global Administrator** with the needed client scopes. Confirm the Teams sender and channel separately. See [identity and authentication](docs/identity-and-authentication.md#before-running-azd-up).
 
 Have a Microsoft Teams channel ready. During setup, copy its channel link. A user or service account must complete the browser consent for the Teams connection; use the identity that should appear as the sender of alert messages.
 
@@ -83,13 +83,13 @@ Use `azd hooks run postprovision` to resume Teams consent or bootstrap steps aft
 
 ## Cleanup
 
-Remove the Azure resources created for the current `azd` environment:
+First disable the lifecycle workflow and keep its managed identity and callback until the exact Graph subscription is deleted or confirmed expired. Verify absence using the [subscription cleanup procedure](docs/operations.md#cleanup). Then remove the Azure resources created for the current `azd` environment:
 
 ```powershell
 azd down --purge --force
 ```
 
-This removes the Logic Apps, Teams connection, managed identities, and environment-owned Key Vault. Key Vault soft-delete retention may require recovery or separately authorized purge before reusing the same environment name. It does not remove a tenant-side Graph subscription; review that subscription explicitly if required by your organization.
+This removes the Logic Apps, Teams connection, managed identities, and environment-owned Key Vault. Key Vault soft-delete retention may require recovery or separately authorized purge before reusing the same environment name. The Graph subscription requires the separate cleanup above.
 
 ## Security
 

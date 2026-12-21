@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 $ErrorActionPreference = 'Stop'
 
-Add-Type -AssemblyName System.Web.HttpUtility
+Import-Module (Join-Path $PSScriptRoot 'Health.Administrator.psm1')
 
 function Import-AzdEnvironment {
     $values = azd env get-values --cwd (Split-Path $PSScriptRoot -Parent)
@@ -81,32 +81,8 @@ if ([string]::IsNullOrWhiteSpace($env:TEAMS_CHANNEL_LINK)) {
     throw 'TEAMS_CHANNEL_LINK must be provided before running azd provision.'
 }
 
-$channelUri = [System.Uri]$env:TEAMS_CHANNEL_LINK
-$decodedSegments = $channelUri.AbsolutePath.Trim('/').Split('/') | ForEach-Object { [System.Uri]::UnescapeDataString($_) }
-
-if ($decodedSegments.Length -lt 4 -or $decodedSegments[0] -ne 'l' -or $decodedSegments[1] -ne 'channel') {
-    throw 'TEAMS_CHANNEL_LINK is not a supported Teams channel link.'
-}
-
-$query = [System.Web.HttpUtility]::ParseQueryString($channelUri.Query)
-$targetChannelId = $decodedSegments[2]
-$targetChannelDisplayName = $decodedSegments[3]
-$targetTeamId = $query['groupId']
-$targetTenantId = $query['tenantId']
-
-if ([string]::IsNullOrWhiteSpace($targetTeamId) -or [string]::IsNullOrWhiteSpace($targetTenantId)) {
-    throw 'Unable to derive groupId or tenantId from TEAMS_CHANNEL_LINK.'
-}
-
-if ([string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID)) {
-    throw 'AZURE_TENANT_ID is required to validate the Teams channel tenant.'
-}
-
-if ($targetTenantId -ne $env:AZURE_TENANT_ID) {
-    throw "The Teams channel tenant '$targetTenantId' does not match the selected Azure tenant '$($env:AZURE_TENANT_ID)'."
-}
-
-Set-AzdValue -Name 'TARGET_CHANNEL_ID' -Value $targetChannelId
-Set-AzdValue -Name 'TARGET_CHANNEL_DISPLAY_NAME' -Value $targetChannelDisplayName
-Set-AzdValue -Name 'TARGET_TEAM_ID' -Value $targetTeamId
-Set-AzdValue -Name 'TARGET_TENANT_ID' -Value $targetTenantId
+$channel = Resolve-HealthTeamsChannel -Link $env:TEAMS_CHANNEL_LINK -TenantId $env:AZURE_TENANT_ID
+Set-AzdValue -Name 'TARGET_CHANNEL_ID' -Value $channel.ChannelId
+Set-AzdValue -Name 'TARGET_CHANNEL_DISPLAY_NAME' -Value $channel.ChannelDisplayName
+Set-AzdValue -Name 'TARGET_TEAM_ID' -Value $channel.TeamId
+Set-AzdValue -Name 'TARGET_TENANT_ID' -Value $channel.TenantId

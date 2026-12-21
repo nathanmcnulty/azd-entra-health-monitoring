@@ -64,6 +64,21 @@
       "evidence": [
           { "path": "scripts/Health.Validation.psm1", "sha256": "9a2ce3943d3e54f214f133b8d2942f0e3aff113502e8d5e670dd7e52ded038f3" }
       ]
+    },
+    {
+      "resource": "Selected Azure subscription",
+      "kind": "azure-rbac",
+      "permission": "Microsoft.Resources/subscriptions/read",
+      "principal": "Selected Azure CLI preflight operator",
+      "phase": "discovery",
+      "feature": "administrator-preflight",
+      "defaultEnabled": false,
+      "scope": "Exact selected AzureCloud subscription",
+      "rationale": "The optional preflight confirms the selected tenant and Enabled subscription with one ARM GET. It inspects existing Azure CLI Graph token metadata in memory and makes no Graph requests or grants.",
+      "evidenceState": "code",
+      "evidence": [
+        { "path": "scripts/Health.Administrator.psm1", "sha256": "857e0094cd1723f7d50d38d204c1bdffd119bb14abd3bc1608f3655a552babf4" }
+      ]
     }
   ],
   "gaps": [

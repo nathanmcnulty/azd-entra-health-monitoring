@@ -12,6 +12,16 @@ Use PowerShell 7.6 or later on Windows with the normal `azd` and Azure CLI brows
 
 If Azure and Graph duties are split, plan who will complete the recorded postprovision step. The hook still needs effective directory read access to confirm a pre-staged assignment. Confirm the exact client, tenant, signed-in operator, and appropriate scopes before relying on that session. Do not grant broader access to the shared CLI client to get past a failed preflight. [Microsoft Graph admin consent guidance](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent)
 
+Run the optional administrator preflight from a checkout, before an azd environment or its Azure resources exist. Use the approved selectors and the copied channel link. Enter the link through a normal PowerShell prompt to keep it out of command history.
+
+```powershell
+$channelLink = Read-Host 'Paste the approved Teams channel link'
+./scripts/Test-AdministratorPreflight.ps1 -SubscriptionId <subscription-id> -TenantId <tenant-id> -TeamsChannelLink $channelLink
+Remove-Variable channelLink
+```
+
+The preflight uses the existing Azure CLI session for one exact ARM subscription GET and in-memory Graph token metadata. It checks the Teams link structure and tenant without contacting the channel. A malformed link, mismatched context, or unverified Enabled subscription stops the check. Missing delegated scopes are reported explicitly. Unknown Azure write access, Entra role, or Teams readiness do not make the command fail. Verify these independently before relying on them. Workload assignments are deferred until the identities exist. This command does not authenticate interactively, request consent, or initialize an azd environment.
+
 ## Workload identities
 
 Bicep creates two distinct system-assigned managed identities. Azure Logic Apps HTTP actions use their own identity with Microsoft Graph as the audience.

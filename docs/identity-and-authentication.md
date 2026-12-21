@@ -25,8 +25,12 @@ Keep the lifecycle workflow and its system-assigned identity together until subs
 
 ## Teams consent and readiness
 
-The hook requests a browser consent link from Azure for the exact deployed Teams API connection when authorization is needed. It uses the current Azure CLI user's Graph `/me` object ID and the selected tenant as the link context. Resolve the intended sender before requesting a link. Use the link only for the approved sender and exact connection. A static link, a link for another account or tenant, and the signed Graph callback URL are unsuitable. Keep link values, tokens and callback URLs out of shared logs and issues.
+Each postprovision run writes the Teams API connection and requests a browser consent link from Azure for that exact resource. It displays the link only when Azure returns one and does not report the connection already authenticated. A rerun is therefore an Azure write even if the connection already exists. It uses the current Azure CLI user's Graph `/me` object ID and the selected tenant as the link context. Resolve the intended sender before requesting a link. Use the link only for the approved sender and exact connection. A static link, a link for another account or tenant, and the signed Graph callback URL are unsuitable. Keep link values, tokens and callback URLs out of shared logs and issues.
 
 The prompt's `skip` exits postprovision before assigning either workload role. A missing link can leave an unauthorized connection even though the script reaches the deployment summary. Confirm the exact connection reports `Authenticated`, `Connected`, or `Ready`. Then verify the sender and target independently of the Graph subscription result. See [postprovision troubleshooting](operations.md#rerun-and-recover).
 
 Microsoft Graph supports both [delegated and application permissions](https://learn.microsoft.com/en-us/graph/api/subscription-post-subscriptions?view=graph-rest-beta) for the Health Monitoring alert resource. An explicitly approved client can test the subscription lifecycle with a disposable HTTPS callback without a Teams connector. That trial does not qualify the maintained deployment or Teams delivery.
+
+## Security boundaries
+
+Microsoft Graph health monitoring uses beta APIs. Verify the intended tenant's Health Monitoring entitlement and the Teams sender's separate Teams entitlement before relying on a delivery route. Keep the Teams channel link and generated authorization link in the approved operator flow. Keep tokens, clientState values and signed callback URLs out of logs, shared output and issue reports. Follow the [separate subscription cleanup](operations.md#cleanup) before removing the lifecycle identity.

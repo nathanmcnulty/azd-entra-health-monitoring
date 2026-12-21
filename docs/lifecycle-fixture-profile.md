@@ -11,3 +11,17 @@ The offline activity ledger counts outer and nested invocations, configured retr
 Lifecycle evidence keeps the operation result separate from resource absence. A successful delete plus zero process exit and observed absence is the only pass. An unknown/lost delete result, nonzero teardown, or no-op cleanup remains incomplete even if absence is observed. Absence is a recovery observation; it cannot establish which actor created a resource or prove restoration of shared resources. The profile grants no cleanup authority and creates no Azure resources.
 
 The generic lifecycle evaluator and its seven stages are a separate component. These case records belong under `intended-function`; they must not be relabeled as target, deployment, payload-readback, or teardown evidence. The adapter profile is separately pinned to source commit `4d3273335aed8f59dc4df2151f28e8694dced7d9` and the LF-normalized SHA-256 hashes of the two original workflow files. M1 does not promote legacy harness exit codes into lifecycle qualification. Live trigger/action/log enforcement remains an M2 requirement.
+
+## Health #17 successor profile 2.0.0
+
+The original local v1 profile, its workflow inputs and the vendored qualification profile remain the exact historical pins for M1, M20 and M21. The deployed lifecycle now loads `infra/lifecycle-workflow-definition.v2.json`. The explicitly selected local successor pins this file and the unchanged receiver to the source commit and SHA-256 values in `validation/profiles/health-logic-fixture.v2.json`. The adapter checks the current file hashes, the pinned Git blobs and ancestry. It refuses version, source or budget drift. Default exports and the admission plans still select their historical versions.
+
+Choose the successor for a local, provider-free export:
+
+```powershell
+./scripts/Export-LifecycleFixture.ps1 -ProfilePath ./validation/profiles/health-logic-fixture.v2.json
+```
+
+The two receiver cases retain 14 and 9 conservative action activations. The create case exercises exactly three stub requests in order: list, create and exact-ID readback. Its successful branch has seven top-level actions, six create-branch actions and three one-action stub replies, for 16 activations. The late readback mismatch can add one termination action, giving a conservative maximum of 17. The successor total is therefore 40 potential action activations and six inclusive triggers (three outer, three nested, zero configured retries). The existing limits remain 40 actions and 20 triggers. The tests recompute this budget from the exported actions and stub definition.
+
+The create fixture uses a fixed requested expiration and an exact synthetic readback. It verifies the expected callback, resource, change type, clientState and expiration in the generated branch and contains no URL value or credentials. Maintained renewal behavior is covered separately by workflow tests. The successor export grants no execution authority and does not change the vendored qualification evaluator or any native admission profile.

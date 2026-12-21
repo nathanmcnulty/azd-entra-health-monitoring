@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "profileId": "health-logic-fixture",
+  "profileVersion": "2.0.0",
+  "sourceCommit": "6e325050f0e3bd74542c4849013225e7d9026c24",
+  "sourceFiles": {
+    "infra/workflow-definition.json": "AAD1248D010DB7C134C27E4A8BDADE28C9B8AA1DDFF764FACFAF8F35186F923D",
+    "infra/lifecycle-workflow-definition.v2.json": "7296EF606F00E1B63E6D37E745F47C8F1C8A453B59902C2C7980460FEC46CD3E"
+  },
+  "budgets": {
+    "inclusiveTriggerLimit": 20,
+    "billableActionActivationLimit": 40,
+    "maxInputBytes": 10485760,
+    "maxAggregatePayloadBytes": 10485760,
+    "maxLogBytes": 104857600,
+    "maxEvents": 128
+  },
+  "cases": [
+    {
+      "id": "receiver-duplicate-batch",
+      "source": "infra/workflow-definition.json",
+      "fixtureInput": {
+        "value": [
+          {
+            "clientState": "fixture-client-state",
+            "changeType": "created",
+            "resourceData": {
+              "id": "fixture-alert-01"
+            }
+          },
+          {
+            "clientState": "fixture-client-state",
+            "changeType": "created",
+            "resourceData": {
+              "id": "fixture-alert-01"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "runStatus": "Succeeded",
+        "iterations": 1,
+        "actionActivations": 14,
+        "graphCalls": 0,
+        "teamsCalls": 0,
+        "fixtureStubTriggers": 0
+      }
+    },
+    {
+      "id": "receiver-mismatched-state",
+      "source": "infra/workflow-definition.json",
+      "fixtureInput": {
+        "value": [
+          {
+            "clientState": "fixture-wrong-state",
+            "changeType": "created",
+            "resourceData": {
+              "id": "fixture-alert-02"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "runStatus": "Succeeded",
+        "iterations": 1,
+        "actionActivations": 9,
+        "graphCalls": 0,
+        "teamsCalls": 0,
+        "fixtureStubTriggers": 0
+      }
+    },
+    {
+      "id": "lifecycle-create",
+      "source": "infra/lifecycle-workflow-definition.v2.json",
+      "fixtureInput": {
+        "case": "create-when-list-is-empty",
+        "requestedExpirationUtc": "2030-01-01T00:00:00Z"
+      },
+      "expected": {
+        "runStatus": "Succeeded",
+        "created": true,
+        "actionActivations": 17,
+        "fixtureStubTriggers": 3,
+        "stubActions": [
+          "List_subscriptions",
+          "Create_subscription",
+          "Read_created_subscription"
+        ],
+        "graphCalls": 0,
+        "teamsCalls": 0
+      }
+    }
+  ],
+  "accounting": {
+    "outerTriggerInvocations": 3,
+    "nestedStubTriggerInvocations": 3,
+    "configuredRetryAttempts": 0,
+    "billableActionActivations": 40,
+    "inclusiveTriggerTotal": 6,
+    "receiverDuplicateLoopIterations": 1,
+    "receiverMismatchLoopIterations": 1,
+    "lifecycleCreateHttpActions": [
+      "List_subscriptions",
+      "Create_subscription",
+      "Read_created_subscription"
+    ],
+    "billableActionAssumption": "one potential Logic Apps action activation is one conservative billable action unit; actual billing may differ"
+  },
+  "resourceSemantics": {
+    "fixtureResourcesCreated": false,
+    "adoptedResources": false,
+    "sharedResourcesTouched": false,
+    "unknownCreationCanAuthorizeCleanup": false,
+    "sharedRestorationClaimed": false
+  },
+  "lifecycleOutcomeSemantics": {
+    "unknownDeleteWithObservedAbsence": {
+      "operationOutcome": "unknown",
+      "absenceObserved": true,
+      "qualification": "incomplete"
+    },
+    "nonzeroTeardownWithObservedAbsence": {
+      "processExitCode": 1,
+      "absenceObserved": true,
+      "qualification": "incomplete"
+    },
+    "noOpCleanup": {
+      "operationOutcome": "not-attempted",
+      "qualification": "incomplete"
+    }
+  }
+}

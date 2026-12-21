@@ -13,6 +13,12 @@ $script:LffPinnedSourceFiles = [ordered]@{
     'infra/lifecycle-workflow-definition.json' = '2E154EE1DA0F33DA7018DC6FC486872CBFCBBFDC5D0BA01FAC9DBB6C1F7F21CF'
 }
 
+$script:LffSuccessorSourceCommit = '6e325050f0e3bd74542c4849013225e7d9026c24'
+$script:LffSuccessorSourceFiles = [ordered]@{
+    'infra/workflow-definition.json' = $script:LffPinnedSourceFiles['infra/workflow-definition.json']
+    'infra/lifecycle-workflow-definition.v2.json' = '7296EF606F00E1B63E6D37E745F47C8F1C8A453B59902C2C7980460FEC46CD3E'
+}
+
 function Test-LffJsonDuplicates([System.Text.Json.JsonElement]$Element, [string]$Path = '$') {
     if ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -90,9 +96,13 @@ function Get-LffRepoHead([string]$RepositoryRoot) {
     return $head
 }
 
-function Get-LffPinnedSourceState([string]$RepositoryRoot, [System.Collections.IDictionary]$SourceFiles) {
+function Get-LffPinnedSourceState(
+    [string]$RepositoryRoot,
+    [System.Collections.IDictionary]$SourceFiles,
+    [System.Collections.IDictionary]$PinnedSourceFiles = $script:LffPinnedSourceFiles
+) {
     $root = [IO.Path]::GetFullPath($RepositoryRoot)
-    $required = @($script:LffPinnedSourceFiles.Keys)
+    $required = @($PinnedSourceFiles.Keys)
     if ($SourceFiles.Count -ne $required.Count -or @($SourceFiles.Keys | Where-Object { $_ -notin $required }).Count -ne 0) { throw 'Closed source file set required.' }
     $bytesByPath = [ordered]@{}
     $hashes = [ordered]@{}
@@ -102,7 +112,7 @@ function Get-LffPinnedSourceState([string]$RepositoryRoot, [System.Collections.I
         if (-not $absolute.StartsWith($root.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Source path escaped repository.' }
         $bytes = [IO.File]::ReadAllBytes($absolute)
         $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
-        if ($actualHash -cne [string]$script:LffPinnedSourceFiles[$path] -or $actualHash -cne [string]$SourceFiles[$path]) { throw "Pinned source drift refused for '$path'." }
+        if ($actualHash -cne [string]$PinnedSourceFiles[$path] -or $actualHash -cne [string]$SourceFiles[$path]) { throw "Pinned source drift refused for '$path'." }
         $bytesByPath[$path] = $bytes
         $hashes[$path] = $actualHash
     }
@@ -200,16 +210,32 @@ function Get-HealthFixturePlan {
     if (@($profile.Keys | Where-Object { $_ -notin $allowedProfileKeys }).Count -ne 0 -or @($allowedProfileKeys | Where-Object { -not $profile.Contains($_) }).Count -ne 0) { throw 'Unknown or missing profile property refused.' }
     if (($profile.schemaVersion -isnot [int] -and $profile.schemaVersion -isnot [long]) -or $profile.schemaVersion -ne 1 -or
         $profile.profileId -isnot [string] -or $profile.profileId -cne 'health-logic-fixture' -or
-        $profile.profileVersion -isnot [string] -or $profile.profileVersion -cne '1.0.0' -or
-        $profile.sourceCommit -isnot [string] -or $profile.sourceCommit -cne $script:LffPinnedSourceCommit) { throw 'Unsupported fixture profile identity, source, or schema.' }
+        $profile.profileVersion -isnot [string] -or $profile.profileVersion -cnotin @('1.0.0','2.0.0') -or
+        $profile.sourceCommit -isnot [string]) { throw 'Unsupported fixture profile identity, source, or schema.' }
+    $isSuccessor = $profile.profileVersion -ceq '2.0.0'
+    $pinnedCommit = if ($isSuccessor) { $script:LffSuccessorSourceCommit } else { $script:LffPinnedSourceCommit }
+    $pinnedFiles = $script:LffPinnedSourceFiles
+    $lifecyclePath = 'infra/lifecycle-workflow-definition.json'
+    $createActions = @('List_subscriptions','Create_subscription')
+    $lifecycleActivations = 9
+    if ($isSuccessor) {
+        $pinnedFiles = $script:LffSuccessorSourceFiles
+        $lifecyclePath = 'infra/lifecycle-workflow-definition.v2.json'
+        $createActions += 'Read_created_subscription'
+        $lifecycleActivations = 17
+    }
+    $fixtureStubs = $createActions.Count
+    $inclusiveTriggers = 3 + $fixtureStubs
+    $totalActivations = 14 + 9 + $lifecycleActivations
+    if ($profile.sourceCommit -cne $pinnedCommit) { throw 'Unsupported fixture profile identity, source, or schema.' }
     if ([string]::IsNullOrEmpty($SourceCommit)) { $SourceCommit = [string]$profile.sourceCommit }
-    if ($profile.sourceCommit -cne $script:LffPinnedSourceCommit -or $SourceCommit -cne $script:LffPinnedSourceCommit) { throw 'Source commit identity mismatch refused.' }
+    if ($SourceCommit -cne $pinnedCommit) { throw 'Source commit identity mismatch refused.' }
     $currentHead = Get-LffRepoHead $root
-    & git -C $root merge-base --is-ancestor $profile.sourceCommit $currentHead 2>$null | Out-Null
+    & git -C $root merge-base --is-ancestor $pinnedCommit $currentHead 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Pinned source commit is not an ancestor of the adapter checkout.' }
     if ($profile.sourceFiles -isnot [System.Collections.IDictionary] -or $profile.sourceFiles.Count -ne 2) { throw 'Closed source file set required.' }
-    foreach ($sourcePath in $script:LffPinnedSourceFiles.Keys) {
-        if (-not $profile.sourceFiles.Contains($sourcePath) -or $profile.sourceFiles[$sourcePath] -isnot [string] -or $profile.sourceFiles[$sourcePath] -cne $script:LffPinnedSourceFiles[$sourcePath]) { throw 'Profile source pin differs from the adapter pin.' }
+    foreach ($sourcePath in $pinnedFiles.Keys) {
+        if (-not $profile.sourceFiles.Contains($sourcePath) -or $profile.sourceFiles[$sourcePath] -isnot [string] -or $profile.sourceFiles[$sourcePath] -cne $pinnedFiles[$sourcePath]) { throw 'Profile source pin differs from the adapter pin.' }
     }
     $budgetKeys = @('inclusiveTriggerLimit','billableActionActivationLimit','maxInputBytes','maxAggregatePayloadBytes','maxLogBytes','maxEvents')
     if ($profile.budgets -isnot [System.Collections.IDictionary] -or $profile.budgets.Count -ne $budgetKeys.Count -or @($profile.budgets.Keys | Where-Object { $_ -notin $budgetKeys }).Count -ne 0) { throw 'Closed budget property set required.' }
@@ -230,24 +256,32 @@ function Get-HealthFixturePlan {
     }
     if ($profile.budgets.maxAggregatePayloadBytes -ne 10485760 -or $profile.budgets.maxInputBytes -ne 10485760 -or $profile.budgets.maxLogBytes -ne 104857600) { throw 'Payload and log budgets are outside the reviewed profile.' }
     if ($profile.budgets.billableActionActivationLimit -ne 40 -or $profile.budgets.maxEvents -ne 128 -or
-        $profile.accounting.outerTriggerInvocations -ne 3 -or $profile.accounting.nestedStubTriggerInvocations -ne 2 -or $profile.accounting.configuredRetryAttempts -ne 0 -or
-        $profile.accounting.billableActionActivations -ne 32 -or $profile.accounting.inclusiveTriggerTotal -ne 5 -or
-        (ConvertTo-LffCanonicalJson $profile.accounting.lifecycleCreateHttpActions) -cne '["List_subscriptions","Create_subscription"]' -or
+        $profile.accounting.outerTriggerInvocations -ne 3 -or $profile.accounting.nestedStubTriggerInvocations -ne $fixtureStubs -or $profile.accounting.configuredRetryAttempts -ne 0 -or
+        $profile.accounting.billableActionActivations -ne $totalActivations -or $profile.accounting.inclusiveTriggerTotal -ne $inclusiveTriggers -or
+        (ConvertTo-LffCanonicalJson $profile.accounting.lifecycleCreateHttpActions) -cne (ConvertTo-LffCanonicalJson $createActions) -or
         $profile.accounting.billableActionAssumption -cne 'one potential Logic Apps action activation is one conservative billable action unit; actual billing may differ') { throw 'Reviewed accounting values changed.' }
     foreach ($key in $resourceKeys) { if ($profile.resourceSemantics[$key] -isnot [bool] -or $profile.resourceSemantics[$key] -ne $false) { throw 'Resource/ownership claims must remain false.' } }
     $fixedBudgets=[ordered]@{inclusiveTriggerLimit=20;billableActionActivationLimit=40;maxInputBytes=10485760;maxAggregatePayloadBytes=10485760;maxLogBytes=104857600;maxEvents=128}
-    $fixedAccounting=[ordered]@{outerTriggerInvocations=3;nestedStubTriggerInvocations=2;configuredRetryAttempts=0;billableActionActivations=32;inclusiveTriggerTotal=5;receiverDuplicateLoopIterations=1;receiverMismatchLoopIterations=1;lifecycleCreateHttpActions=@('List_subscriptions','Create_subscription');billableActionAssumption='one potential Logic Apps action activation is one conservative billable action unit; actual billing may differ'}
+    $fixedAccounting=[ordered]@{outerTriggerInvocations=3;nestedStubTriggerInvocations=$fixtureStubs;configuredRetryAttempts=0;billableActionActivations=$totalActivations;inclusiveTriggerTotal=$inclusiveTriggers;receiverDuplicateLoopIterations=1;receiverMismatchLoopIterations=1;lifecycleCreateHttpActions=$createActions;billableActionAssumption='one potential Logic Apps action activation is one conservative billable action unit; actual billing may differ'}
     if ((ConvertTo-LffCanonicalJson $profile.budgets) -cne (ConvertTo-LffCanonicalJson $fixedBudgets) -or (ConvertTo-LffCanonicalJson $profile.accounting) -cne (ConvertTo-LffCanonicalJson $fixedAccounting)) { throw 'Reviewed budgets/accounting values or scalar types changed.' }
     if ((ConvertTo-LffCanonicalJson $profile.lifecycleOutcomeSemantics.unknownDeleteWithObservedAbsence) -cne '{"absenceObserved":true,"operationOutcome":"unknown","qualification":"incomplete"}' -or
         (ConvertTo-LffCanonicalJson $profile.lifecycleOutcomeSemantics.nonzeroTeardownWithObservedAbsence) -cne '{"absenceObserved":true,"processExitCode":1,"qualification":"incomplete"}' -or
         (ConvertTo-LffCanonicalJson $profile.lifecycleOutcomeSemantics.noOpCleanup) -cne '{"operationOutcome":"not-attempted","qualification":"incomplete"}') { throw 'Lifecycle operation and recovery semantics changed.' }
-    $sourceState=Get-LffPinnedSourceState $root $profile.sourceFiles
+    $sourceState=Get-LffPinnedSourceState $root $profile.sourceFiles $pinnedFiles
+    if ($isSuccessor) {
+        foreach ($sourcePath in $pinnedFiles.Keys) {
+            $pinnedBlob = & git -C $root rev-parse --verify "${pinnedCommit}:$sourcePath" 2>$null
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned successor source file is missing from its Git commit.' }
+            $currentBlob = & git -C $root hash-object --no-filters -- $sourcePath 2>$null
+            if ($LASTEXITCODE -ne 0 -or $currentBlob -cne $pinnedBlob) { throw 'Successor source bytes do not match their pinned Git commit.' }
+        }
+    }
     $sourceBytes=$sourceState.bytes
     if ($profile.cases -isnot [array] -or $profile.cases.Count -ne 3) { throw 'The profile must contain exactly the three reviewed fixture cases.' }
     $caseIds = @($profile.cases | ForEach-Object { $_.id })
     $expectedIds = @('receiver-duplicate-batch','receiver-mismatched-state','lifecycle-create')
     if (@(Compare-Object $expectedIds $caseIds -CaseSensitive).Count -ne 0) { throw 'Unknown, missing, or duplicate fixture case.' }
-    $expectedSources = @('infra/workflow-definition.json','infra/workflow-definition.json','infra/lifecycle-workflow-definition.json')
+    $expectedSources = @('infra/workflow-definition.json','infra/workflow-definition.json',$lifecyclePath)
     for ($i=0; $i -lt 3; $i++) {
         if ($profile.cases[$i].id -cne $expectedIds[$i]) { throw 'Fixture case order differs from the reviewed profile.' }
         if ($profile.cases[$i].source -isnot [string] -or $profile.cases[$i].source -cne $expectedSources[$i]) { throw "Source mapping mismatch for '$($expectedIds[$i])'." }
@@ -257,18 +291,19 @@ function Get-HealthFixturePlan {
         [ordered]@{ value=@([ordered]@{clientState='fixture-wrong-state';changeType='created';resourceData=[ordered]@{id='fixture-alert-02'}}) },
         [ordered]@{ case='create-when-list-is-empty' }
     )
+    if ($isSuccessor) { $fixedInputs[2].requestedExpirationUtc = '2030-01-01T00:00:00Z' }
     $fixedExpected = @(
         [ordered]@{runStatus='Succeeded';iterations=1;actionActivations=14;graphCalls=0;teamsCalls=0;fixtureStubTriggers=0},
         [ordered]@{runStatus='Succeeded';iterations=1;actionActivations=9;graphCalls=0;teamsCalls=0;fixtureStubTriggers=0},
-        [ordered]@{runStatus='Succeeded';created=$true;actionActivations=9;fixtureStubTriggers=2;stubActions=@('List_subscriptions','Create_subscription');graphCalls=0;teamsCalls=0}
+        [ordered]@{runStatus='Succeeded';created=$true;actionActivations=$lifecycleActivations;fixtureStubTriggers=$fixtureStubs;stubActions=$createActions;graphCalls=0;teamsCalls=0}
     )
     for ($i=0; $i -lt 3; $i++) {
         if ((ConvertTo-LffCanonicalJson $profile.cases[$i].fixtureInput) -cne (ConvertTo-LffCanonicalJson $fixedInputs[$i]) -or
             (ConvertTo-LffCanonicalJson $profile.cases[$i].expected) -cne (ConvertTo-LffCanonicalJson $fixedExpected[$i])) { throw "Fixture input/oracle mismatch for '$($expectedIds[$i])'." }
     }
     if (($profile.budgets.inclusiveTriggerLimit -isnot [int] -and $profile.budgets.inclusiveTriggerLimit -isnot [long]) -or $profile.budgets.inclusiveTriggerLimit -ne 20 -or
-        $profile.accounting.outerTriggerInvocations -ne 3 -or $profile.accounting.nestedStubTriggerInvocations -ne 2 -or
-        $profile.accounting.configuredRetryAttempts -ne 0 -or $profile.accounting.inclusiveTriggerTotal -ne 5 -or $profile.accounting.billableActionActivations -ne 32 -or
+        $profile.accounting.outerTriggerInvocations -ne 3 -or $profile.accounting.nestedStubTriggerInvocations -ne $fixtureStubs -or
+        $profile.accounting.configuredRetryAttempts -ne 0 -or $profile.accounting.inclusiveTriggerTotal -ne $inclusiveTriggers -or $profile.accounting.billableActionActivations -ne $totalActivations -or
         ($profile.accounting.outerTriggerInvocations + $profile.accounting.nestedStubTriggerInvocations + $profile.accounting.configuredRetryAttempts) -ne $profile.accounting.inclusiveTriggerTotal -or
         $profile.accounting.billableActionActivations -gt $profile.budgets.billableActionActivationLimit -or
         $profile.accounting.inclusiveTriggerTotal -gt $profile.budgets.inclusiveTriggerLimit) { throw 'Inclusive trigger budget is invalid or exceeded.' }
@@ -279,7 +314,7 @@ function Get-HealthFixturePlan {
         try { [IO.File]::WriteAllBytes($tmp, $pair.Value); $definitions[$pair.Key] = Read-LffJson $tmp } finally { Remove-Item -LiteralPath $tmp -Force }
     }
     $receiver = $definitions['infra/workflow-definition.json']
-    $lifecycle = $definitions['infra/lifecycle-workflow-definition.json']
+    $lifecycle = $definitions[$lifecyclePath]
     $receiverActions = @(Assert-LffKnownDefinition $receiver receiver)
     $lifecycleActions = @(Assert-LffKnownDefinition $lifecycle lifecycle)
     if ($receiver.triggers.Count -ne 1 -or $lifecycle.triggers.Count -ne 1 -or $receiver.triggers.Values[0].type -cne 'Request' -or $lifecycle.triggers.Values[0].type -cne 'Recurrence') { throw 'Source trigger contract changed.' }
@@ -299,7 +334,7 @@ function Get-HealthFixturePlan {
         SourceCommit = $SourceCommit
         SourceCheckoutHead = $currentHead
         ProfileSha256 = $profileSnapshot.sha256
-        SourceHashes = [ordered]@{ 'infra/workflow-definition.json' = $profile.sourceFiles['infra/workflow-definition.json']; 'infra/lifecycle-workflow-definition.json' = $profile.sourceFiles['infra/lifecycle-workflow-definition.json'] }
+        SourceHashes = [ordered]@{ 'infra/workflow-definition.json' = $profile.sourceFiles['infra/workflow-definition.json']; $lifecyclePath = $profile.sourceFiles[$lifecyclePath] }
         ReceiverDefinition = $receiver
         LifecycleDefinition = $lifecycle
         ReceiverActionCount = $receiverActions.Count
@@ -337,7 +372,7 @@ function Set-LffStringsInPlace($Value, [string[]]$ConvertedHttpActions, [bool]$R
     }
 }
 
-function Convert-LffActions([System.Collections.IDictionary]$Actions, [ValidateSet('receiver','lifecycle')][string]$Kind, [Collections.Generic.List[string]]$ExternalNames = $null) {
+function Convert-LffActions([System.Collections.IDictionary]$Actions, [ValidateSet('receiver','lifecycle')][string]$Kind, [Collections.Generic.List[string]]$ExternalNames = $null, [string]$FixtureExpiration) {
     $isRoot=$null -eq $ExternalNames
     if ($isRoot) { $ExternalNames=[Collections.Generic.List[string]]::new() }
     foreach ($name in @($Actions.Keys)) {
@@ -355,6 +390,20 @@ function Convert-LffActions([System.Collections.IDictionary]$Actions, [ValidateS
                     'List_subscriptions' { [ordered]@{ statusCode=200; body=[ordered]@{ value=@() } } }
                     'Create_subscription' { [ordered]@{ statusCode=201; body=[ordered]@{ id='fixture-created-subscription' } } }
                     'Get_subscription_by_id' { [ordered]@{ statusCode=200; body=[ordered]@{ id='fixture-subscription'; clientState='fixture-client-state' } } }
+                    'Read_created_subscription' {
+                        [ordered]@{ statusCode=200; body=[ordered]@{
+                            id='fixture-created-subscription'; notificationUrl="@parameters('FixtureStubCallback')"
+                            changeType='created'; resource='/reports/healthmonitoring/alerts'
+                            clientState="@parameters('GraphSubscriptionClientState')"; expirationDateTime=$FixtureExpiration
+                        } }
+                    }
+                    'Read_renewed_subscription' {
+                        [ordered]@{ statusCode=200; body=[ordered]@{
+                            id='fixture-subscription'; notificationUrl="@parameters('FixtureStubCallback')"
+                            changeType='created'; resource='/reports/healthmonitoring/alerts'
+                            clientState="@parameters('GraphSubscriptionClientState')"; expirationDateTime=$FixtureExpiration
+                        } }
+                    }
                     'Reauthorize_subscription' { [ordered]@{ statusCode=200; body=[ordered]@{} } }
                     'Renew_subscription' { [ordered]@{ statusCode=200; body=[ordered]@{} } }
                     'Relay_lifecycle_warning' { [ordered]@{ statusCode=202; body=[ordered]@{ accepted=$true } } }
@@ -371,9 +420,9 @@ function Convert-LffActions([System.Collections.IDictionary]$Actions, [ValidateS
             $Actions[$name] = [ordered]@{ type='Compose'; runAfter=$runAfter; inputs=[ordered]@{ fixtureDelivery='synthetic'; sourceAction=$name } }
         } else {
             if ($action.Contains('runtimeConfiguration')) { $null = $action.Remove('runtimeConfiguration') }
-            if ($action.Contains('actions') -and $action.actions -is [System.Collections.IDictionary]) { $null=Convert-LffActions $action.actions $Kind $ExternalNames }
-            if ($action.Contains('else') -and $action.else -is [System.Collections.IDictionary] -and $action.else.Contains('actions') -and $action.else.actions -is [System.Collections.IDictionary]) { $null=Convert-LffActions $action.else.actions $Kind $ExternalNames }
-            if ($action.Contains('cases') -and $action.cases -is [System.Collections.IDictionary]) { foreach ($case in $action.cases.Values) { if ($case.actions -is [System.Collections.IDictionary]) { $null=Convert-LffActions $case.actions $Kind $ExternalNames } } }
+            if ($action.Contains('actions') -and $action.actions -is [System.Collections.IDictionary]) { $null=Convert-LffActions $action.actions $Kind $ExternalNames $FixtureExpiration }
+            if ($action.Contains('else') -and $action.else -is [System.Collections.IDictionary] -and $action.else.Contains('actions') -and $action.else.actions -is [System.Collections.IDictionary]) { $null=Convert-LffActions $action.else.actions $Kind $ExternalNames $FixtureExpiration }
+            if ($action.Contains('cases') -and $action.cases -is [System.Collections.IDictionary]) { foreach ($case in $action.cases.Values) { if ($case.actions -is [System.Collections.IDictionary]) { $null=Convert-LffActions $case.actions $Kind $ExternalNames $FixtureExpiration } } }
         }
     }
     if ($isRoot) { return ,$ExternalNames.ToArray() }
@@ -490,7 +539,12 @@ function Export-HealthLogicFixture {
             $definition = ($source | ConvertTo-Json -Depth 100 -Compress) | ConvertFrom-Json -AsHashtable -Depth 100 -DateKind String
             $kind = if ($case.source -ceq 'infra/workflow-definition.json') { 'receiver' } else { 'lifecycle' }
             $null = Assert-LffKnownDefinition $definition $kind
-            $externalNames = @(Convert-LffActions $definition.actions $kind)
+            $fixtureExpiration = $null
+            if ($kind -eq 'lifecycle' -and $Plan.Profile.profileVersion -ceq '2.0.0') {
+                $fixtureExpiration = $case.input.requestedExpirationUtc
+                $definition.actions.Compose_requested_expiration.inputs = $fixtureExpiration
+            }
+            $externalNames = @(Convert-LffActions $definition.actions $kind -FixtureExpiration $fixtureExpiration)
             New-LffManualTrigger $definition
             if ($definition.parameters.Contains('$connections')) { $null=$definition.parameters.Remove('$connections') }
             if ($kind -eq 'lifecycle') {
@@ -553,7 +607,7 @@ function Export-HealthLogicFixture {
             sourceCommit=$Plan.SourceCommit; sourceCheckoutHead=$Plan.SourceCheckoutHead; sourceHashes=$Plan.SourceHashes; generatedFiles=$allFiles
             generatedConfigurationSha256=[ordered]@{}; generatedArtifactTreeSha256=$null
             caseAccounting=@($caseAccounting)
-            budget=[ordered]@{outerTriggerInvocations=3;nestedStubTriggerInvocations=2;configuredRetryAttempts=0;inclusiveTriggerTotal=$Plan.InclusiveTriggerCount;inclusiveTriggerLimit=[int]$Plan.Profile.budgets.inclusiveTriggerLimit;worstCaseBillableActionActivations=[int]$aggregateActionActivations;billableActionActivationLimit=[int]$Plan.Profile.budgets.billableActionActivationLimit;aggregatePayloadBytes=[int]$aggregatePayloadBytes;maxInputBytes=[int]$Plan.Profile.budgets.maxInputBytes;maxAggregatePayloadBytes=[int]$Plan.Profile.budgets.maxAggregatePayloadBytes;maxLogBytes=[int]$Plan.Profile.budgets.maxLogBytes;billableActionAssumption=$Plan.Profile.accounting.billableActionAssumption;approval='proposal-only';liveRuntimeEnforcement='not-implemented-M2-gate'}
+            budget=[ordered]@{outerTriggerInvocations=[int]$Plan.Profile.accounting.outerTriggerInvocations;nestedStubTriggerInvocations=[int]$Plan.Profile.accounting.nestedStubTriggerInvocations;configuredRetryAttempts=[int]$Plan.Profile.accounting.configuredRetryAttempts;inclusiveTriggerTotal=$Plan.InclusiveTriggerCount;inclusiveTriggerLimit=[int]$Plan.Profile.budgets.inclusiveTriggerLimit;worstCaseBillableActionActivations=[int]$aggregateActionActivations;billableActionActivationLimit=[int]$Plan.Profile.budgets.billableActionActivationLimit;aggregatePayloadBytes=[int]$aggregatePayloadBytes;maxInputBytes=[int]$Plan.Profile.budgets.maxInputBytes;maxAggregatePayloadBytes=[int]$Plan.Profile.budgets.maxAggregatePayloadBytes;maxLogBytes=[int]$Plan.Profile.budgets.maxLogBytes;billableActionAssumption=$Plan.Profile.accounting.billableActionAssumption;approval='proposal-only';liveRuntimeEnforcement='not-implemented-M2-gate'}
             dependencies=[ordered]@{Graph=$false;Teams=$false;managedIdentity=$false;externalProviderCalls=$false;fixtureStubHttpRequired=$true;runtimeNetwork='fixture-stub-only-if-approved'}
             resourceSemantics=$Plan.Profile.resourceSemantics
             lifecycleOutcomeSemantics=$Plan.Profile.lifecycleOutcomeSemantics

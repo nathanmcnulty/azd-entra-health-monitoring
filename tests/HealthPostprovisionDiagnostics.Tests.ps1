@@ -33,7 +33,7 @@ Describe 'Health diagnostics through maintained postprovision' {
         $script:oldEnv = @{}
         foreach ($key in $script:inputs.Keys) { $script:oldEnv[$key] = [Environment]::GetEnvironmentVariable($key) }
         $script:graphSpId = '55555555-5555-4555-8555-555555555555'
-        $script:roleMap = @{ 'HealthMonitoringAlert.Read.All' = 'alert-role'; 'HealthMonitoringAlertConfig.ReadWrite.All' = 'lifecycle-role' }
+        $script:roleMap = @{ 'HealthMonitoringAlert.Read.All' = '77777777-7777-4777-8777-777777777777'; 'HealthMonitoringAlertConfig.ReadWrite.All' = '88888888-8888-4888-8888-888888888888' }
         $script:consent = [pscustomobject] @{ status = 'Unavailable'; link = $null }
         $script:connectionState = 'Error'
 
@@ -42,7 +42,7 @@ Describe 'Health diagnostics through maintained postprovision' {
         $global:HealthPostFixture = @{
             Inputs = $script:inputs; GraphSpId = $script:graphSpId; Assignments = @{}; RoleMap = $script:roleMap
             Consent = $script:consent; ConnectionState = $script:connectionState; DenyAssignment = $false
-            Paginate = $false; Lag = $false; Calls = [Collections.Generic.List[object]]::new()
+            Paginate = $false; Lag = $false; ArrayDiscoveryId = $false; ArrayRoleId = $false; Calls = [Collections.Generic.List[object]]::new()
         }
         function global:Invoke-RestMethod {
             param($Method, $Uri, $Headers, $Body, $ContentType)
@@ -63,15 +63,15 @@ Describe 'Health diagnostics through maintained postprovision' {
             }
             if ($http.Host -eq 'graph.microsoft.com') {
                 if ($verb -eq 'Get' -and $http.AbsolutePath -eq '/v1.0/me') {
-                    return [pscustomobject] @{ id = 'synthetic-user' }
+                    return [pscustomobject] @{ id = '66666666-6666-4666-8666-666666666666' }
                 }
                 if ($verb -eq 'Get' -and $http.AbsolutePath -eq '/v1.0/servicePrincipals') {
                     $query = [Uri]::UnescapeDataString($http.Query)
                     if ($query -match "appId eq '([^']+)'") {
                         return [pscustomobject] @{ value = @([pscustomobject] @{
-                            appId = $Matches[1]; id = $fixture.graphSpId
+                            appId = $Matches[1]; id = if ($fixture.ArrayDiscoveryId) { ,@($fixture.GraphSpId) } else { $fixture.GraphSpId }
                             appRoles = @($fixture.roleMap.GetEnumerator() | ForEach-Object {
-                                [pscustomobject] @{ value = $_.Key; id = $_.Value; allowedMemberTypes = @('Application') }
+                                [pscustomobject] @{ value = $_.Key; id = if ($fixture.ArrayRoleId) { ,@($_.Value) } else { $_.Value }; allowedMemberTypes = @('Application') }
                             })
                         }) }
                     }
@@ -93,8 +93,9 @@ Describe 'Health diagnostics through maintained postprovision' {
                         $body = $Body | ConvertFrom-Json
                         $body.principalId | Should -Be $principal
                         $body.resourceId | Should -Be $fixture.graphSpId
-                        $expected = if ($principal -eq $fixture.inputs.LOGIC_APP_PRINCIPAL_ID) { 'alert-role' } else { 'lifecycle-role' }
+                        $expected = if ($principal -eq $fixture.inputs.LOGIC_APP_PRINCIPAL_ID) { '77777777-7777-4777-8777-777777777777' } else { '88888888-8888-4888-8888-888888888888' }
                         $body.appRoleId | Should -Be $expected
+                        $body | Add-Member -NotePropertyName id -NotePropertyValue ([guid]::NewGuid().ToString())
                         $fixture.assignments[$principal] = $body
                         return
                     }
@@ -145,12 +146,37 @@ Describe 'Health diagnostics through maintained postprovision' {
         @($global:HealthPostFixture.Calls | Where-Object { $_.Method -eq 'Post' -and $_.Uri -like '*/appRoleAssignments' }).Count | Should -Be 2
     }
 
+    It 'rejects provider array IDs before submitting roles' {
+        $global:HealthPostFixture.ArrayDiscoveryId = $true
+        { & $script:postprovision } | Should -Throw '*Graph service-principal discovery failed*'
+        $global:HealthPostFixture.ArrayDiscoveryId = $false
+        $global:HealthPostFixture.ArrayRoleId = $true
+        { & $script:postprovision } | Should -Throw '*malformed application role definitions*'
+        @($global:HealthPostFixture.Calls | Where-Object { $_.Method -eq 'Post' -and $_.Uri -like '*/appRoleAssignments' }).Count | Should -Be 0
+    }
+
+    It 'refuses malformed and ambiguous assignment inventory before writes' {
+        $id = $script:inputs.LOGIC_APP_PRINCIPAL_ID
+        $row = [pscustomobject] @{
+            id = '99999999-9999-4999-8999-999999999999'; principalId = @($id); resourceId = $script:graphSpId
+            appRoleId = '77777777-7777-4777-8777-777777777777'
+        }
+        $global:HealthPostFixture.Assignments[$id] = $row
+        { & $script:postprovision } | Should -Throw '*Graph role assignment read failed*'
+        $row.principalId = $id
+        $duplicate = $row.PSObject.Copy()
+        $duplicate.id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        $global:HealthPostFixture.Assignments[$id] = @($row, $duplicate)
+        { & $script:postprovision } | Should -Throw '*Graph role assignment read failed*'
+        @($global:HealthPostFixture.Calls | Where-Object { $_.Method -eq 'Post' -and $_.Uri -like '*/appRoleAssignments' }).Count | Should -Be 0
+    }
+
     It 'keeps existing matching app assignments and does not repeat writes' {
         $global:HealthPostFixture.assignments[$script:inputs.LOGIC_APP_PRINCIPAL_ID] = [pscustomobject] @{
-            principalId = $script:inputs.LOGIC_APP_PRINCIPAL_ID; resourceId = $script:graphSpId; appRoleId = 'alert-role'
+            id = '99999999-9999-4999-8999-999999999999'; principalId = $script:inputs.LOGIC_APP_PRINCIPAL_ID; resourceId = $script:graphSpId; appRoleId = '77777777-7777-4777-8777-777777777777'
         }
         $global:HealthPostFixture.assignments[$script:inputs.LIFECYCLE_LOGIC_APP_PRINCIPAL_ID] = [pscustomobject] @{
-            principalId = $script:inputs.LIFECYCLE_LOGIC_APP_PRINCIPAL_ID; resourceId = $script:graphSpId; appRoleId = 'lifecycle-role'
+            id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; principalId = $script:inputs.LIFECYCLE_LOGIC_APP_PRINCIPAL_ID; resourceId = $script:graphSpId; appRoleId = '88888888-8888-4888-8888-888888888888'
         }
         & $script:postprovision 3>&1 | Out-Null
         @($global:HealthPostFixture.Calls | Where-Object { $_.Method -eq 'Post' -and $_.Uri -like '*/appRoleAssignments' }).Count | Should -Be 0

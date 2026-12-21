@@ -1,5 +1,6 @@
 #Requires -Version 7.6
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'Health.Administrator.psm1')
 
 function Invoke-HealthBootstrapStep {
     param([string] $Phase, [string] $Guidance, [scriptblock] $Action)
@@ -19,6 +20,21 @@ function Get-ManagedIdentityGraphAssignments {
     $response = Invoke-RestMethod -Method Get -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$PrincipalId/appRoleAssignments?`$top=999" -Headers $Headers
     if ($response.value -isnot [System.Collections.IList] -or $response.'@odata.nextLink') {
         throw 'Microsoft Graph returned an incomplete role assignment inventory.'
+    }
+    $assignmentIds = @{}
+    $assignmentBindings = @{}
+    foreach ($row in $response.value) {
+        if (-not (Test-HealthGuidString $row.id) -or -not (Test-HealthGuidString $row.principalId) -or
+            -not (Test-HealthGuidString $row.resourceId) -or -not (Test-HealthGuidString $row.appRoleId -AllowEmpty) -or
+            $row.principalId -ne $PrincipalId) {
+            throw 'Microsoft Graph returned malformed role assignment identifiers.'
+        }
+        $binding = "$($row.resourceId)/$($row.appRoleId)"
+        if ($assignmentIds.ContainsKey($row.id) -or $assignmentBindings.ContainsKey($binding)) {
+            throw 'Microsoft Graph returned duplicate role assignments for this identity.'
+        }
+        $assignmentIds[$row.id] = $true
+        $assignmentBindings[$binding] = $true
     }
     return $response
 }
@@ -212,7 +228,7 @@ function Get-TeamsConsentLink {
     }
 
     $signedInUser = Invoke-RestMethod -Method Get -Uri 'https://graph.microsoft.com/v1.0/me?$select=id' -Headers @{ Authorization = "Bearer $token" }
-    if ([string]::IsNullOrWhiteSpace($signedInUser.id)) {
+    if (-not (Test-HealthGuidString $signedInUser.id)) {
         throw 'Unable to resolve the signed-in Azure CLI user object ID.'
     }
 
@@ -252,14 +268,20 @@ function Ensure-ManagedIdentityGraphRoles {
 
     $headers = @{ Authorization = "Bearer $token" }
 
+    if (-not (Test-HealthGuidString $PrincipalId)) {
+        throw 'Health postprovision: the deployment did not report a valid managed identity principal ID.'
+    }
+
     $graphSp, $principal = Invoke-HealthBootstrapStep -Phase 'Graph service-principal discovery' `
         -Guidance 'Confirm the Azure CLI tenant and delegated application read scope, then verify the exact deployed identity.' -Action {
         $graphAppId = '00000003-0000-0000-c000-000000000000'
         $graph = Invoke-RestMethod -Method Get -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '$graphAppId'" -Headers $headers
         $workload = Invoke-RestMethod -Method Get -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=id eq '$PrincipalId'" -Headers $headers
-        if (@($graph.value).Count -ne 1 -or $graph.'@odata.nextLink' -or $graph.value[0].appId -ne $graphAppId -or
-            -not $graph.value[0].id -or
-            @($workload.value).Count -ne 1 -or $workload.'@odata.nextLink' -or $workload.value[0].id -ne $PrincipalId) {
+        if ($graph.value -isnot [System.Collections.IList] -or $graph.value.Count -ne 1 -or $graph.'@odata.nextLink' -or
+            -not (Test-HealthGuidString $graph.value[0].appId) -or $graph.value[0].appId -ne $graphAppId -or
+            -not (Test-HealthGuidString $graph.value[0].id) -or
+            $workload.value -isnot [System.Collections.IList] -or $workload.value.Count -ne 1 -or $workload.'@odata.nextLink' -or
+            -not (Test-HealthGuidString $workload.value[0].id) -or $workload.value[0].id -ne $PrincipalId) {
             throw 'Exact Graph and managed identity service principals were not returned.'
         }
         $graph.value[0]
@@ -271,19 +293,33 @@ function Ensure-ManagedIdentityGraphRoles {
         Get-ManagedIdentityGraphAssignments -PrincipalId $principal.id -Headers $headers
     }
 
-    $submitted = @{}
-    foreach ($roleValue in $RoleValues) {
+    if ($graphSp.appRoles -isnot [System.Collections.IList]) {
+        throw 'Health postprovision: Microsoft Graph did not return an application role inventory.'
+    }
+    foreach ($definition in $graphSp.appRoles) {
+        if ($definition.value -isnot [string] -or -not (Test-HealthGuidString $definition.id) -or
+            $definition.allowedMemberTypes -isnot [System.Collections.IList] -or
+            @($definition.allowedMemberTypes | Where-Object { $_ -isnot [string] }).Count) {
+            throw 'Health postprovision: Microsoft Graph returned malformed application role definitions.'
+        }
+    }
+    $plan = foreach ($roleValue in $RoleValues) {
         $roles = @($graphSp.appRoles | Where-Object {
-            $_.value -ceq $roleValue -and $_.allowedMemberTypes -contains 'Application'
+            $_.value -ceq $roleValue -and 'Application' -cin $_.allowedMemberTypes
         })
-        if ($roles.Count -ne 1 -or -not $roles[0].id) {
+        if ($roles.Count -ne 1) {
             throw "Health postprovision: Graph role definition is unavailable or ambiguous for $roleValue. Check Microsoft Graph in the selected tenant."
         }
-        $role = $roles[0]
+        [pscustomobject] @{ Name = $roleValue; Id = $roles[0].id }
+    }
+
+    $submitted = @{}
+    foreach ($role in $plan) {
+        $roleValue = $role.Name
         $assignment = @($existing.value | Where-Object {
             $_.principalId -eq $principal.id -and $_.resourceId -eq $graphSp.id -and $_.appRoleId -eq $role.id
         })
-        if ($assignment.Count) {
+        if ($assignment.Count -eq 1) {
             Write-Host "Managed identity $PrincipalId already has $roleValue."
             continue
         }

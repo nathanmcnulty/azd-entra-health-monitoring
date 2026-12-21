@@ -1,6 +1,26 @@
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
 
+function Test-HealthGuidString {
+    param([AllowNull()][object] $Value, [switch] $AllowEmpty)
+    $parsed = [guid]::Empty
+    return $Value -is [string] -and [guid]::TryParseExact($Value, 'D', [ref] $parsed) -and
+        ($AllowEmpty -or $parsed -ne [guid]::Empty)
+}
+
+function Assert-HealthBindingClaimShapes([System.Collections.IDictionary] $Claims, [string] $AudienceName) {
+    foreach ($name in @('tid', 'oid', 'azp', 'appid')) {
+        if ($Claims.Contains($name) -and -not (Test-HealthGuidString $Claims[$name])) {
+            throw "The cached $AudienceName token contains malformed binding metadata."
+        }
+    }
+    foreach ($name in @('aud', 'scp')) {
+        if ($Claims.Contains($name) -and $Claims[$name] -isnot [string]) {
+            throw "The cached $AudienceName token contains malformed binding metadata."
+        }
+    }
+}
+
 function Resolve-HealthTeamsChannel {
     param(
         [Parameter(Mandatory)][string] $Link,
@@ -83,6 +103,8 @@ function Test-HealthAdministratorContext {
     try { $account = ($accountJson | Out-String) | ConvertFrom-Json -AsHashtable -ErrorAction Stop }
     catch { throw 'Azure CLI did not return valid account data for the selected subscription.' }
     if ($account -isnot [System.Collections.IDictionary] -or
+        -not (Test-HealthGuidString $account['id']) -or -not (Test-HealthGuidString $account['tenantId']) -or
+        $account['environmentName'] -isnot [string] -or $account['state'] -isnot [string] -or
         $account['id'] -ne $SubscriptionId.ToString() -or $account['tenantId'] -ne $TenantId.ToString() -or
         $account['environmentName'] -cne 'AzureCloud' -or $account['state'] -cne 'Enabled') {
         throw 'The selected Azure CLI subscription must be Enabled and match the exact AzureCloud tenant and subscription.'
@@ -91,6 +113,7 @@ function Test-HealthAdministratorContext {
     $armToken = Get-HealthPreflightToken -SubscriptionId $SubscriptionId -Resource 'https://management.azure.com/'
     if (-not $armToken) { throw 'The existing Azure CLI session could not obtain an ARM token for the selected subscription.' }
     $armClaims = Read-HealthTokenClaims $armToken
+    if ($armClaims) { Assert-HealthBindingClaimShapes $armClaims 'ARM' }
     if ($armClaims -and ($armClaims['tid'] -ne $TenantId.ToString() -or
         $armClaims['aud'] -notin @('https://management.azure.com/', 'https://management.azure.com', 'https://management.core.windows.net/'))) {
         throw 'The cached ARM token does not match the selected tenant and Azure Resource Manager audience.'
@@ -103,8 +126,11 @@ function Test-HealthAdministratorContext {
     }
     catch { throw 'The read-only ARM subscription check failed. Verify access to the selected subscription and Azure availability before deploying.' }
     finally { $armToken = $null }
-    if ([string] $subscription.subscriptionId -ine $SubscriptionId.ToString() -or
-        [string] $subscription.tenantId -ine $TenantId.ToString() -or [string] $subscription.state -cne 'Enabled') {
+    if (-not $subscription -or -not (Test-HealthGuidString $subscription.PSObject.Properties['subscriptionId']?.Value) -or
+        -not (Test-HealthGuidString $subscription.PSObject.Properties['tenantId']?.Value) -or
+        $subscription.PSObject.Properties['state']?.Value -isnot [string] -or
+        $subscription.subscriptionId -ine $SubscriptionId.ToString() -or
+        $subscription.tenantId -ine $TenantId.ToString() -or $subscription.state -cne 'Enabled') {
         throw 'ARM did not confirm the exact selected Enabled tenant and subscription.'
     }
     New-HealthAdministratorCheck AzureSubscription Passed 'The exact AzureCloud subscription and tenant were read from ARM and are enabled.'
@@ -116,6 +142,7 @@ function Test-HealthAdministratorContext {
         New-HealthAdministratorCheck GraphDelegatedScopes Unknown 'The existing Azure CLI Graph token could not be inspected. Verify the delegated assignment context separately before provisioning.'
     }
     else {
+        Assert-HealthBindingClaimShapes $graphClaims 'Graph'
         if ($graphClaims['tid'] -ne $TenantId.ToString() -or
             $graphClaims['aud'] -notin @('https://graph.microsoft.com', 'https://graph.microsoft.com/', '00000003-0000-0000-c000-000000000000') -or
             ($armClaims -and $armClaims['oid'] -and $graphClaims['oid'] -and $armClaims['oid'] -ne $graphClaims['oid'])) {
@@ -146,4 +173,4 @@ function Test-HealthAdministratorContext {
     New-HealthAdministratorCheck ManagedIdentities Deferred 'After provisioning, verify HealthMonitoringAlert.Read.All on the alert identity and HealthMonitoringAlertConfig.ReadWrite.All on the lifecycle identity.'
 }
 
-Export-ModuleMember -Function Resolve-HealthTeamsChannel, Test-HealthAdministratorContext
+Export-ModuleMember -Function Resolve-HealthTeamsChannel, Test-HealthAdministratorContext, Test-HealthGuidString

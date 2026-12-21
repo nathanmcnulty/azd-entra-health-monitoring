@@ -26,6 +26,7 @@ Describe 'Optional administrator preflight through its maintained script' {
     BeforeEach {
         $global:HealthAdminTestContext = @{
             Tenant = $script:tenant; Subscription = $script:subscription; Actor = $script:actor; Client = $script:client
+            CliSubscription = $script:subscription; ArmSubscription = $script:subscription; GraphAudience = "https://graph.microsoft.com"
             ArgumentsSeen = [Collections.Generic.List[object]]::new()
             GraphScopes = 'Application.Read.All AppRoleAssignment.ReadWrite.All'
             GraphTenant = $script:tenant; GraphActor = $script:actor; GraphClient = $script:client
@@ -39,7 +40,7 @@ Describe 'Optional administrator preflight through its maintained script' {
                 $fixture.ArgumentsSeen.Add(@($args))
                 switch ($args[1]) {
                     'show' {
-                        @{ id = $fixture.Subscription; tenantId = $fixture.Tenant; environmentName = 'AzureCloud'; state = 'Enabled' } | ConvertTo-Json -Compress
+                        @{ id = $fixture.CliSubscription; tenantId = $fixture.Tenant; environmentName = 'AzureCloud'; state = 'Enabled' } | ConvertTo-Json -Compress
                     }
                     'get-access-token' {
                         if ($args -contains 'https://management.azure.com/') {
@@ -47,7 +48,7 @@ Describe 'Optional administrator preflight through its maintained script' {
                         }
                         elseif ($args -contains 'https://graph.microsoft.com/') {
                             if ($fixture.GraphTokenAvailable) {
-                                & $fixture.NewToken @{ aud = 'https://graph.microsoft.com'; tid = $fixture.GraphTenant; oid = $fixture.GraphActor; azp = $fixture.GraphClient; scp = $fixture.GraphScopes }
+                                & $fixture.NewToken @{ aud = $fixture.GraphAudience; tid = $fixture.GraphTenant; oid = $fixture.GraphActor; azp = $fixture.GraphClient; scp = $fixture.GraphScopes }
                             }
                             else { $global:LASTEXITCODE = 1 }
                         }
@@ -62,7 +63,7 @@ Describe 'Optional administrator preflight through its maintained script' {
             $Method.ToString() | Should -BeExactly 'Get'
             $Uri.ToString() | Should -BeExactly "https://management.azure.com/subscriptions/$($fixture.Subscription)?api-version=2022-12-01"
             $Headers.Authorization | Should -Match '^Bearer fixture\.'
-            [pscustomobject] @{ subscriptionId = $fixture.Subscription; tenantId = $fixture.ArmTenant; state = $fixture.SubscriptionState }
+            [pscustomobject] @{ subscriptionId = $fixture.ArmSubscription; tenantId = $fixture.ArmTenant; state = $fixture.SubscriptionState }
         }
     }
 
@@ -117,6 +118,25 @@ Describe 'Optional administrator preflight through its maintained script' {
         $global:HealthAdminTestContext[$Variable] = $script:other
         { & $preflight @script:inputs } | Should -Throw '*cached Graph token*'
         Should -Invoke Invoke-RestMethod -ModuleName Health.Administrator -Exactly 1
+    }
+
+    It 'rejects singleton-array IDs from CLI and ARM responses' {
+        $global:HealthAdminTestContext.CliSubscription = @($script:subscription)
+        { & $preflight @script:inputs } | Should -Throw '*exact AzureCloud tenant and subscription*'
+        Should -Invoke Invoke-RestMethod -ModuleName Health.Administrator -Exactly 0
+
+        $global:HealthAdminTestContext.CliSubscription = $script:subscription
+        $global:HealthAdminTestContext.ArmSubscription = @($script:subscription)
+        { & $preflight @script:inputs } | Should -Throw '*ARM did not confirm*'
+        Should -Invoke Invoke-RestMethod -ModuleName Health.Administrator -Exactly 1
+    }
+
+    It 'rejects matching singleton-array Graph audience and principal claims' {
+        $global:HealthAdminTestContext.GraphAudience = @('https://graph.microsoft.com')
+        { & $preflight @script:inputs } | Should -Throw '*Graph token contains malformed binding metadata*'
+        $global:HealthAdminTestContext.GraphAudience = 'https://graph.microsoft.com'
+        $global:HealthAdminTestContext.GraphActor = @($script:actor)
+        { & $preflight @script:inputs } | Should -Throw '*Graph token contains malformed binding metadata*'
     }
 
     It 'reports missing scope and unavailable token separately without requesting consent' {

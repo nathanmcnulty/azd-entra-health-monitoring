@@ -1,5 +1,42 @@
 #Requires -Version 7.6
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'Health.Administrator.psm1')
+
+function Invoke-HealthBootstrapStep {
+    param([string] $Phase, [string] $Guidance, [scriptblock] $Action)
+
+    try { & $Action }
+    catch {
+        $responseProperty = $_.Exception.PSObject.Properties['Response']
+        $status = if ($responseProperty -and $responseProperty.Value) { $responseProperty.Value.StatusCode -as [int] }
+        $signal = if ($status -ge 100 -and $status -le 599) { " (HTTP $status)" } else { '' }
+        throw "Health postprovision: $Phase failed$signal. $Guidance"
+    }
+}
+
+function Get-ManagedIdentityGraphAssignments {
+    param([string] $PrincipalId, [hashtable] $Headers)
+
+    $response = Invoke-RestMethod -Method Get -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$PrincipalId/appRoleAssignments?`$top=999" -Headers $Headers
+    if ($response.value -isnot [System.Collections.IList] -or $response.'@odata.nextLink') {
+        throw 'Microsoft Graph returned an incomplete role assignment inventory.'
+    }
+    $assignmentIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $assignmentBindings = @{}
+    foreach ($row in $response.value) {
+        if ($row.id -isnot [string] -or [string]::IsNullOrWhiteSpace($row.id) -or -not (Test-HealthGuidString $row.principalId) -or
+            -not (Test-HealthGuidString $row.resourceId) -or -not (Test-HealthGuidString $row.appRoleId -AllowEmpty) -or
+            $row.principalId -ne $PrincipalId) {
+            throw 'Microsoft Graph returned malformed role assignment identifiers.'
+        }
+        $binding = "$($row.resourceId)/$($row.appRoleId)"
+        if (-not $assignmentIds.Add($row.id) -or $assignmentBindings.ContainsKey($binding)) {
+            throw 'Microsoft Graph returned duplicate role assignments for this identity.'
+        }
+        $assignmentBindings[$binding] = $true
+    }
+    return $response
+}
 
 function Import-AzdEnvironment {
     $values = azd env get-values
@@ -190,7 +227,7 @@ function Get-TeamsConsentLink {
     }
 
     $signedInUser = Invoke-RestMethod -Method Get -Uri 'https://graph.microsoft.com/v1.0/me?$select=id' -Headers @{ Authorization = "Bearer $token" }
-    if ([string]::IsNullOrWhiteSpace($signedInUser.id)) {
+    if (-not (Test-HealthGuidString $signedInUser.id)) {
         throw 'Unable to resolve the signed-in Azure CLI user object ID.'
     }
 
@@ -225,33 +262,63 @@ function Ensure-ManagedIdentityGraphRoles {
 
     $token = az account get-access-token --tenant $tenantId --resource-type ms-graph --query accessToken -o tsv
     if ([string]::IsNullOrWhiteSpace($token)) {
-        throw 'Unable to acquire a Microsoft Graph delegated token from Azure CLI.'
+        throw 'Unable to acquire the delegated Microsoft Graph token from Azure CLI for role assignment. Check the selected CLI session and tenant, then run Test-AdministratorPreflight.ps1.'
     }
 
     $headers = @{ Authorization = "Bearer $token" }
 
-    $graphServicePrincipal = Invoke-RestMethod -Method Get -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '00000003-0000-0000-c000-000000000000'" -Headers $headers
-    $graphSp = $graphServicePrincipal.value | Select-Object -First 1
-    if (-not $graphSp) {
-        throw 'Microsoft Graph service principal was not found in this tenant.'
+    if (-not (Test-HealthGuidString $PrincipalId)) {
+        throw 'Health postprovision: the deployment did not report a valid managed identity principal ID.'
     }
 
-    $principalSp = Invoke-RestMethod -Method Get -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=id eq '$PrincipalId'" -Headers $headers
-    $principal = $principalSp.value | Select-Object -First 1
-    if (-not $principal) {
-        throw "Service principal '$PrincipalId' was not found."
-    }
-
-    $existingAssignments = Invoke-RestMethod -Method Get -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$($principal.id)/appRoleAssignments?`$top=999" -Headers $headers
-
-    foreach ($roleValue in $RoleValues) {
-        $role = @($graphSp.appRoles | Where-Object { $_.value -eq $roleValue -and $_.allowedMemberTypes -contains 'Application' }) | Select-Object -First 1
-        if (-not $role) {
-            throw "Application role '$roleValue' was not found on Microsoft Graph."
+    $graphSp, $principal = Invoke-HealthBootstrapStep -Phase 'Graph service-principal discovery' `
+        -Guidance 'Confirm the Azure CLI tenant and delegated application read scope, then verify the exact deployed identity.' -Action {
+        $graphAppId = '00000003-0000-0000-c000-000000000000'
+        $graph = Invoke-RestMethod -Method Get -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=appId eq '$graphAppId'" -Headers $headers
+        $workload = Invoke-RestMethod -Method Get -Uri "https://graph.microsoft.com/v1.0/servicePrincipals?`$filter=id eq '$PrincipalId'" -Headers $headers
+        if ($graph.value -isnot [System.Collections.IList] -or $graph.value.Count -ne 1 -or $graph.'@odata.nextLink' -or
+            -not (Test-HealthGuidString $graph.value[0].appId) -or $graph.value[0].appId -ne $graphAppId -or
+            -not (Test-HealthGuidString $graph.value[0].id) -or
+            $workload.value -isnot [System.Collections.IList] -or $workload.value.Count -ne 1 -or $workload.'@odata.nextLink' -or
+            -not (Test-HealthGuidString $workload.value[0].id) -or $workload.value[0].id -ne $PrincipalId) {
+            throw 'Exact Graph and managed identity service principals were not returned.'
         }
+        $graph.value[0]
+        $workload.value[0]
+    }
 
-        $assignment = @($existingAssignments.value | Where-Object { $_.resourceId -eq $graphSp.id -and $_.appRoleId -eq $role.id }) | Select-Object -First 1
-        if ($assignment) {
+    $existing = Invoke-HealthBootstrapStep -Phase 'Graph role assignment read' `
+        -Guidance 'Confirm the delegated app-role inventory read permission before attempting assignment.' -Action {
+        Get-ManagedIdentityGraphAssignments -PrincipalId $principal.id -Headers $headers
+    }
+
+    if ($graphSp.appRoles -isnot [System.Collections.IList]) {
+        throw 'Health postprovision: Microsoft Graph did not return an application role inventory.'
+    }
+    foreach ($definition in $graphSp.appRoles) {
+        if ($definition.value -isnot [string] -or -not (Test-HealthGuidString $definition.id) -or
+            $definition.allowedMemberTypes -isnot [System.Collections.IList] -or
+            @($definition.allowedMemberTypes | Where-Object { $_ -isnot [string] }).Count) {
+            throw 'Health postprovision: Microsoft Graph returned malformed application role definitions.'
+        }
+    }
+    $plan = foreach ($roleValue in $RoleValues) {
+        $roles = @($graphSp.appRoles | Where-Object {
+            $_.value -ceq $roleValue -and 'Application' -cin $_.allowedMemberTypes
+        })
+        if ($roles.Count -ne 1) {
+            throw "Health postprovision: Graph role definition is unavailable or ambiguous for $roleValue. Check Microsoft Graph in the selected tenant."
+        }
+        [pscustomobject] @{ Name = $roleValue; Id = $roles[0].id }
+    }
+
+    $submitted = @{}
+    foreach ($role in $plan) {
+        $roleValue = $role.Name
+        $assignment = @($existing.value | Where-Object {
+            $_.principalId -eq $principal.id -and $_.resourceId -eq $graphSp.id -and $_.appRoleId -eq $role.id
+        })
+        if ($assignment.Count -eq 1) {
             Write-Host "Managed identity $PrincipalId already has $roleValue."
             continue
         }
@@ -262,9 +329,30 @@ function Ensure-ManagedIdentityGraphRoles {
             appRoleId   = $role.id
         } | ConvertTo-Json -Depth 20
 
-        Invoke-RestMethod -Method Post -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" -Headers $headers -Body $jsonBody -ContentType 'application/json' | Out-Null
+        Invoke-HealthBootstrapStep -Phase "Graph application role assignment ($roleValue)" `
+            -Guidance 'Verify Azure CLI delegated Application.Read.All and AppRoleAssignment.ReadWrite.All and effective Privileged Role Administrator or Global Administrator authority. Reconcile the exact role before rerunning an uncertain write.' -Action {
+            Invoke-RestMethod -Method Post -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$($principal.id)/appRoleAssignments" -Headers $headers -Body $jsonBody -ContentType 'application/json' | Out-Null
+        }
+        $submitted[$roleValue] = $role.id
+    }
 
-        Write-Host "Assigned $roleValue to managed identity $PrincipalId."
+    if ($submitted.Count) {
+        try { $confirmed = Get-ManagedIdentityGraphAssignments -PrincipalId $principal.id -Headers $headers }
+        catch {
+            Write-Warning 'Graph accepted assignment submission, but readback is unavailable. Verify the exact workload role before relying on it. No write was retried.'
+            return
+        }
+        foreach ($roleValue in $submitted.Keys) {
+            $assigned = @($confirmed.value | Where-Object {
+                $_.principalId -eq $principal.id -and $_.resourceId -eq $graphSp.id -and $_.appRoleId -eq $submitted[$roleValue]
+            })
+            if ($assigned.Count -eq 1) {
+                Write-Host "Verified $roleValue on managed identity $PrincipalId."
+            }
+            else {
+                Write-Warning "Graph did not confirm exactly one $roleValue assignment after submission. Verify the exact role and allow for propagation before relying on it. No write was retried."
+            }
+        }
     }
 }
 
@@ -274,11 +362,21 @@ if ([string]::IsNullOrWhiteSpace($env:LOGIC_APP_NAME)) {
     throw 'LOGIC_APP_NAME was not found in the azd environment. Run azd provision first.'
 }
 
-Ensure-TeamsConnection -ConnectionName $env:TEAMS_CONNECTION_NAME
-$consentLink = Get-TeamsConsentLink -ConnectionName $env:TEAMS_CONNECTION_NAME
+Invoke-HealthBootstrapStep -Phase 'Azure Teams connection setup' `
+    -Guidance 'Check Azure RBAC and the exact subscription, resource group and connection.' -Action {
+    Ensure-TeamsConnection -ConnectionName $env:TEAMS_CONNECTION_NAME
+}
+$consentLink = Invoke-HealthBootstrapStep -Phase 'Teams consent-link request' `
+    -Guidance 'Verify the signed-in Azure CLI user can resolve Graph /me in the selected tenant and request a consent link for the exact connection through ARM.' -Action {
+    Get-TeamsConsentLink -ConnectionName $env:TEAMS_CONNECTION_NAME
+}
 
 if ($null -ne $consentLink -and $consentLink.status -ne 'Authenticated' -and -not [string]::IsNullOrWhiteSpace($consentLink.link)) {
-    if (-not (Wait-ForTeamsConnectionAuthorization -ConnectionName $env:TEAMS_CONNECTION_NAME -ConsentUrl $consentLink.link)) {
+    $authorized = Invoke-HealthBootstrapStep -Phase 'Teams browser authorization status' `
+        -Guidance 'Check the exact Teams API connection in Azure and complete its supported authorization as the designated sender.' -Action {
+        Wait-ForTeamsConnectionAuthorization -ConnectionName $env:TEAMS_CONNECTION_NAME -ConsentUrl $consentLink.link
+    }
+    if (-not $authorized) {
         Write-Warning 'Teams connection authorization was skipped. Rerun: azd hooks run postprovision'
         return
     }
@@ -287,7 +385,12 @@ if ($null -ne $consentLink -and $consentLink.status -ne 'Authenticated' -and -no
 Ensure-ManagedIdentityGraphRoles -PrincipalId $env:LOGIC_APP_PRINCIPAL_ID -RoleValues @('HealthMonitoringAlert.Read.All')
 Ensure-ManagedIdentityGraphRoles -PrincipalId $env:LIFECYCLE_LOGIC_APP_PRINCIPAL_ID -RoleValues @('HealthMonitoringAlertConfig.ReadWrite.All')
 
-$connectionStatus = Get-TeamsConnectionStatus -ConnectionName $env:TEAMS_CONNECTION_NAME
+try { $connectionStatus = Get-TeamsConnectionStatus -ConnectionName $env:TEAMS_CONNECTION_NAME }
+catch { $connectionStatus = $null }
+if ([string]::IsNullOrWhiteSpace($connectionStatus)) { $connectionStatus = 'Unknown' }
 Write-DeploymentSummary -ConnectionStatus $connectionStatus
 
-Write-Host 'Logic App bootstrap is complete. Graph subscription lifecycle is handled by the lifecycle workflow managed identity.'
+if (-not (Test-TeamsConnectionReady -Status $connectionStatus)) {
+    Write-Warning 'Teams connection readiness is incomplete. Check entitlement, channel access and supported browser authorization for the designated sender on the exact connection. Do not infer readiness from this run.'
+}
+Write-Host 'Graph subscription creation and renewal are handled by the lifecycle workflow managed identity. Verify its Graph readback and recipient receipt separately.'

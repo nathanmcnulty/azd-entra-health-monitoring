@@ -20,7 +20,7 @@ Install:
 - [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli)
 - PowerShell 7.6 or later on Windows
 
-Before `azd up`, confirm the selected Azure tenant and subscription, the operator’s Azure resource and Key Vault access, and the delegated Azure CLI Graph context for role assignment. Assigning Microsoft Graph application roles requires a **Privileged Role Administrator or Global Administrator** with the needed client scopes. Confirm the Teams sender and channel separately. See [identity and authentication](docs/identity-and-authentication.md#before-running-azd-up).
+Before `azd up`, confirm the selected Azure tenant and subscription, the operator’s Azure resource and Key Vault access, and the delegated Azure CLI Graph context for role assignment. Assigning Microsoft Graph application roles requires a **Privileged Role Administrator or Global Administrator** with the needed client scopes. Confirm the Teams sender and channel separately. Run the [read-only administrator preflight](docs/identity-and-authentication.md#before-running-azd-up) before provisioning.
 
 Have a Microsoft Teams channel ready. During setup, copy its channel link. A user or service account must complete the browser consent for the Teams connection; use the identity that should appear as the sender of alert messages.
 

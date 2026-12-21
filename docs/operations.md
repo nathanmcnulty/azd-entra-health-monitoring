@@ -26,7 +26,7 @@ ran, diagnose destination or consent problems, and check Teams before replay.
 
 ## Rerun and recover
 
-The prompts reuse values stored in the selected azd environment. If bootstrap stops, check the failing step and current Azure resource state before rerunning. Both workflows are already Enabled after provisioning, and a lifecycle run can fail before its Graph role propagates.
+The prompts reuse values stored in the selected azd environment. If bootstrap stops, check the failing step and current Azure resource state before rerunning. Both workflows are already Enabled after provisioning, and a lifecycle run can fail before its Graph role propagates. For a fresh environment, use the [read-only administrator preflight](identity-and-authentication.md#before-running-azd-up) first.
 
 | Observation | Check before rerunning |
 | --- | --- |
@@ -41,7 +41,7 @@ When the exact scope, effective rights and connection are confirmed, resume the 
 azd hooks run postprovision
 ```
 
-The deployment summary is a status snapshot. Verify both workload roles and inspect one successful lifecycle create or renewal on the same Graph ID. The workflow runs daily in UTC, requests 42,300 minutes (29 days and 9 hours) per create or renewal, and renews with 10 days or less remaining. A failed or timed-out renewal can relay a Teams warning with 7 days or less remaining. Check the separate Graph readback for an accepted expiration, and use an authorized current Graph read for freshness. An ARM run-history timestamp or a Teams warning alone cannot prove renewal.
+Graph assignment submission and exact readback are reported separately. An unavailable or inconclusive readback does not trigger another write. The deployment summary is a status snapshot. Verify both workload roles and inspect one successful lifecycle create or renewal on the same Graph ID. The workflow runs daily in UTC, requests 42,300 minutes (29 days and 9 hours) per create or renewal, and renews with 10 days or less remaining. A failed or timed-out renewal can relay a Teams warning with 7 days or less remaining. Check the separate Graph readback for an accepted expiration, and use an authorized current Graph read for freshness. An ARM run-history timestamp or a Teams warning alone cannot prove renewal.
 
 The Graph notification `clientState` is generated once as a random Key Vault secret and reused by every ordinary redeployment. Graph's subscription list omits `clientState`; the lifecycle workflow stops if that listing has another page or multiple matches for the exact callback, then retrieves the sole matching subscription by ID and verifies its callback, resource, change type, and `clientState` before renewal. A missing or mismatched detail response fails closed. The workflow does not adopt, renew, or delete a mismatched subscription. A legacy deployment with no `GRAPH_SUBSCRIPTION_CLIENT_STATE` Key Vault reference also stops before changing the receiver. These cases require the following explicit migration or rotation procedure:
 

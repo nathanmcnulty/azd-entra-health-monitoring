@@ -70,8 +70,12 @@ The completion receipt contains the selected resource IDs, old-subscription ID a
 
 ## Cleanup
 
+Graph subscription cleanup requires separate authorization. Disable the exact lifecycle workflow and confirm it is **Disabled** before removing the subscription or its Azure callback. Use the complete-list and exact-detail ownership checks above. The lifecycle workflow sends each create or renewal once per run and checks the exact ID, callback, resource, change type, clientState and requested expiration through an independent Graph readback. If the write response is uncertain or the readback differs, reconcile the exact subscription before another write.
+
+Remove only the verified subscription ID through the authorized Graph administration path. Confirm its absence through an exact Graph read and an unambiguous complete listing. After an uncertain DELETE, use read-only reconciliation first and retain the uncertainty in the receipt. Permission and transport errors cannot establish absence. Then remove the selected Azure environment and verify its resource group is absent. The template does not automatically remove tenant-side subscriptions.
+
 ```powershell
 azd down --purge --force
 ```
 
-This removes the Azure resources owned by the environment, including both Logic Apps, managed identities, the Teams connection, the environment-bound Key Vault, and supporting deployment resources. Key Vault soft-delete retention can reserve the vault name after deletion; recover or separately purge it only after verifying ownership. There is no pre-down hook that deletes the tenant-side Graph subscription. Review and remove any remaining subscription explicitly through the authoritative Graph administration path if required.
+This removes the Azure resources owned by the environment, including both Logic Apps, managed identities, the Teams connection, the environment-bound Key Vault, and supporting deployment resources. Key Vault soft-delete retention can reserve the vault name after deletion; recover or separately purge it only after verifying ownership.

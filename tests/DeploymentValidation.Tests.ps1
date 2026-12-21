@@ -534,7 +534,7 @@ Describe 'HEALTH-005 source authority boundaries' {
         $root = Split-Path -Parent $PSScriptRoot
         $module = Get-Content -LiteralPath (Join-Path $root 'scripts/Health.Validation.psm1') -Raw
         $workflow = Get-Content -LiteralPath (Join-Path $root 'infra/workflow-definition.json') -Raw
-        $lifecycle = Get-Content -LiteralPath (Join-Path $root 'infra/lifecycle-workflow-definition.json') -Raw
+        $lifecycle = Get-Content -LiteralPath (Join-Path $root 'infra/lifecycle-workflow-definition.v2.json') -Raw
         $readme = Get-Content -LiteralPath (Join-Path $root 'README.md') -Raw
 
         $module | Should -Match 'Invoke-RestMethod -Method Get'

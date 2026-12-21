@@ -3,7 +3,7 @@ BeforeAll {
     $bicep = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/main.bicep') -Raw
     $parameters = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/main.parameters.json') -Raw | ConvertFrom-Json
     $receiver = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/workflow-definition.json') -Raw | ConvertFrom-Json -Depth 100
-    $lifecycle = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/lifecycle-workflow-definition.json') -Raw | ConvertFrom-Json -Depth 100
+    $lifecycle = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/lifecycle-workflow-definition.v2.json') -Raw | ConvertFrom-Json -Depth 100
 
     function Get-MockedLifecycleDecision {
         param($List, $Detail, [string]$Callback, [string]$ClientState)
@@ -108,7 +108,7 @@ Describe 'Graph notification clientState workflow' {
         $actions.Check_existing_subscription.expression.equals[0] | Should -Be "@outputs('Has_callback_subscription')"
         $detailActions = $actions.Check_existing_subscription.else.actions
         $detailActions.Get_subscription_by_id.inputs.method | Should -Be 'GET'
-        $detailActions.Get_subscription_by_id.inputs.uri | Should -Be "https://graph.microsoft.com/beta/subscriptions/@{outputs('Get_matching_subscription')?['id']}"
+        $detailActions.Get_subscription_by_id.inputs.uri | Should -Be "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(outputs('Get_matching_subscription')?['id'])}"
         $detailActions.Verify_subscription_ownership.runAfter.Get_subscription_by_id | Should -Contain 'Succeeded'
         foreach ($field in @('id', 'notificationUrl', 'changeType', 'resource', 'clientState')) {
             $detailActions.Verify_subscription_ownership.inputs | Should -Match "\['$field'\]"
@@ -149,6 +149,52 @@ Describe 'Graph notification clientState workflow' {
         Get-MockedLifecycleDecision -List $list -Detail $null -Callback $callback -ClientState $state | Should -Be 'Create'
     }
 
+    It 'serializes lifecycle runs and never retries a Graph create or renewal' {
+        $lifecycle.triggers.Recurrence.runtimeConfiguration.concurrency.runs | Should -Be 1
+        $branch = $lifecycle.actions.Check_existing_subscription
+        $renewal = $branch.else.actions.Check_expiring_soon.actions
+        $create = $branch.actions.Create_subscription
+        $patch = $renewal.Renew_subscription
+        $create.inputs.method | Should -BeExactly 'POST'
+        $patch.inputs.method | Should -BeExactly 'PATCH'
+        $patch.inputs.uri | Should -Be "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(outputs('Get_matching_subscription')?['id'])}"
+        foreach ($write in @($create, $patch)) {
+            $write.inputs.retryPolicy.type | Should -BeExactly 'none'
+            $write.operationOptions | Should -BeExactly 'DisableAsyncPattern'
+            $write.inputs.body.expirationDateTime | Should -Be "@outputs('Compose_requested_expiration')"
+        }
+        $lifecycle.actions.Compose_requested_expiration.inputs | Should -Match 'yyyy-MM-ddTHH:mm:ssZ'
+        $renewal.Reauthorize_subscription | Should -BeNullOrEmpty
+        $renewal.Check_warning_window.runAfter.Renew_subscription | Should -Be @('Failed','TimedOut')
+        $renewal.Check_warning_window.actions.Relay_lifecycle_warning.inputs.retryPolicy.type | Should -BeExactly 'none'
+    }
+
+    It 'requires a create acknowledgment and independently reads back both exact writes' {
+        $create = $lifecycle.actions.Check_existing_subscription.actions
+        $renew = $lifecycle.actions.Check_existing_subscription.else.actions.Check_expiring_soon.actions
+        $create.Check_create_reply.runAfter.Create_subscription | Should -Be @('Succeeded')
+        $create.Check_create_reply.inputs | Should -Match "'statusCode'\], 201"
+        $create.Check_create_reply.inputs | Should -Match "body\('Create_subscription'\)\?\['id'\]"
+        $create.Create_reply_is_bound_to_an_id.else.actions.Stop_on_unconfirmed_create_reply.type | Should -BeExactly 'Terminate'
+        $create.Read_created_subscription.runAfter.Create_reply_is_bound_to_an_id | Should -Be @('Succeeded')
+        $renew.Read_renewed_subscription.runAfter.Renew_subscription | Should -Be @('Succeeded')
+        $create.Read_created_subscription.inputs.uri | Should -Be "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(body('Create_subscription')?['id'])}"
+        $renew.Read_renewed_subscription.inputs.uri | Should -Be "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(outputs('Get_matching_subscription')?['id'])}"
+        foreach ($stage in @('created','renewed')) {
+            $branch = if ($stage -eq 'created') { $create } else { $renew }
+            $read = "Read_${stage}_subscription"
+            $verify = "Verify_${stage}_subscription"
+            $branch.$read.inputs.method | Should -BeExactly 'GET'
+            $branch.$verify.inputs | Should -Match "'statusCode'\], 200"
+            $branch.$verify.runAfter.$read | Should -Be @('Succeeded')
+            foreach ($field in @('id','resource','changeType','notificationUrl','clientState','expirationDateTime')) {
+                $branch.$verify.inputs | Should -Match "\['$field'\]"
+            }
+            $branch.$verify.inputs | Should -Match "ticks\(outputs\('Compose_requested_expiration'\)\)"
+            $branch."Stop_on_${stage}_readback_mismatch".actions."Fail_on_${stage}_readback_mismatch".type | Should -BeExactly 'Terminate'
+        }
+    }
+
     It 'uses supported secure-data settings and passes sanitized values to controls' {
         $receiver.triggers.When_a_HTTP_request_is_received.runtimeConfiguration.secureData.properties | Should -Contain 'inputs'
         $lifecycle.actions.List_subscriptions.runtimeConfiguration.secureData.properties | Should -Contain 'outputs'
@@ -173,7 +219,7 @@ Describe 'Graph notification clientState workflow' {
     }
 
     It 'rejects duplicate workflow JSON properties and preserves the validation dependency' {
-        foreach ($file in @('infra/workflow-definition.json', 'infra/lifecycle-workflow-definition.json')) {
+        foreach ($file in @('infra/workflow-definition.json', 'infra/lifecycle-workflow-definition.v2.json')) {
             $document = [System.Text.Json.JsonDocument]::Parse((Get-Content -LiteralPath (Join-Path $repoRoot $file) -Raw))
             try { Assert-UniqueJsonProperties -Element $document.RootElement -Path $file }
             finally { $document.Dispose() }

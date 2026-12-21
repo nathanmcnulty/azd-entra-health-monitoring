@@ -17,7 +17,7 @@ var tags = {
 }
 var teamsConnectionName = 'teams-${resourceToken}'
 var workflowDefinition = json(loadTextContent('workflow-definition.json'))
-var lifecycleWorkflowDefinition = json(loadTextContent('lifecycle-workflow-definition.json'))
+var lifecycleWorkflowDefinition = json(loadTextContent('lifecycle-workflow-definition.v2.json'))
 var managedApiId = subscriptionResourceId('Microsoft.Web/locations/managedApis', location, 'teams')
 var lifecycleWorkflowName = 'la-graph-subscription-management'
 

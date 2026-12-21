@@ -21,19 +21,18 @@ function Get-ManagedIdentityGraphAssignments {
     if ($response.value -isnot [System.Collections.IList] -or $response.'@odata.nextLink') {
         throw 'Microsoft Graph returned an incomplete role assignment inventory.'
     }
-    $assignmentIds = @{}
+    $assignmentIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $assignmentBindings = @{}
     foreach ($row in $response.value) {
-        if (-not (Test-HealthGuidString $row.id) -or -not (Test-HealthGuidString $row.principalId) -or
+        if ($row.id -isnot [string] -or [string]::IsNullOrWhiteSpace($row.id) -or -not (Test-HealthGuidString $row.principalId) -or
             -not (Test-HealthGuidString $row.resourceId) -or -not (Test-HealthGuidString $row.appRoleId -AllowEmpty) -or
             $row.principalId -ne $PrincipalId) {
             throw 'Microsoft Graph returned malformed role assignment identifiers.'
         }
         $binding = "$($row.resourceId)/$($row.appRoleId)"
-        if ($assignmentIds.ContainsKey($row.id) -or $assignmentBindings.ContainsKey($binding)) {
+        if (-not $assignmentIds.Add($row.id) -or $assignmentBindings.ContainsKey($binding)) {
             throw 'Microsoft Graph returned duplicate role assignments for this identity.'
         }
-        $assignmentIds[$row.id] = $true
         $assignmentBindings[$binding] = $true
     }
     return $response

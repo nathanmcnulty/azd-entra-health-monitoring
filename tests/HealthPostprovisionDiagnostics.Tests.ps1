@@ -95,7 +95,7 @@ Describe 'Health diagnostics through maintained postprovision' {
                         $body.resourceId | Should -Be $fixture.graphSpId
                         $expected = if ($principal -eq $fixture.inputs.LOGIC_APP_PRINCIPAL_ID) { '77777777-7777-4777-8777-777777777777' } else { '88888888-8888-4888-8888-888888888888' }
                         $body.appRoleId | Should -Be $expected
-                        $body | Add-Member -NotePropertyName id -NotePropertyValue ([guid]::NewGuid().ToString())
+                        $body | Add-Member -NotePropertyName id -NotePropertyValue ('opaque_' + $body.appRoleId.Replace('-', ''))
                         $fixture.assignments[$principal] = $body
                         return
                     }
@@ -158,25 +158,28 @@ Describe 'Health diagnostics through maintained postprovision' {
     It 'refuses malformed and ambiguous assignment inventory before writes' {
         $id = $script:inputs.LOGIC_APP_PRINCIPAL_ID
         $row = [pscustomobject] @{
-            id = '99999999-9999-4999-8999-999999999999'; principalId = @($id); resourceId = $script:graphSpId
+            id = 'aBc_3kZjWQ-testOpaqueId'; principalId = @($id); resourceId = $script:graphSpId
             appRoleId = '77777777-7777-4777-8777-777777777777'
         }
         $global:HealthPostFixture.Assignments[$id] = $row
         { & $script:postprovision } | Should -Throw '*Graph role assignment read failed*'
         $row.principalId = $id
         $duplicate = $row.PSObject.Copy()
-        $duplicate.id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        $duplicate.id = 'another-opaque_1'
         $global:HealthPostFixture.Assignments[$id] = @($row, $duplicate)
+        { & $script:postprovision } | Should -Throw '*Graph role assignment read failed*'
+        $duplicate.id = $row.id
+        $duplicate.appRoleId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
         { & $script:postprovision } | Should -Throw '*Graph role assignment read failed*'
         @($global:HealthPostFixture.Calls | Where-Object { $_.Method -eq 'Post' -and $_.Uri -like '*/appRoleAssignments' }).Count | Should -Be 0
     }
 
     It 'keeps existing matching app assignments and does not repeat writes' {
         $global:HealthPostFixture.assignments[$script:inputs.LOGIC_APP_PRINCIPAL_ID] = [pscustomobject] @{
-            id = '99999999-9999-4999-8999-999999999999'; principalId = $script:inputs.LOGIC_APP_PRINCIPAL_ID; resourceId = $script:graphSpId; appRoleId = '77777777-7777-4777-8777-777777777777'
+            id = 'aBc_3kZjWQ-testOpaqueId'; principalId = $script:inputs.LOGIC_APP_PRINCIPAL_ID; resourceId = $script:graphSpId; appRoleId = '77777777-7777-4777-8777-777777777777'
         }
         $global:HealthPostFixture.assignments[$script:inputs.LIFECYCLE_LOGIC_APP_PRINCIPAL_ID] = [pscustomobject] @{
-            id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; principalId = $script:inputs.LIFECYCLE_LOGIC_APP_PRINCIPAL_ID; resourceId = $script:graphSpId; appRoleId = '88888888-8888-4888-8888-888888888888'
+            id = 'separate_opaque-99'; principalId = $script:inputs.LIFECYCLE_LOGIC_APP_PRINCIPAL_ID; resourceId = $script:graphSpId; appRoleId = '88888888-8888-4888-8888-888888888888'
         }
         & $script:postprovision 3>&1 | Out-Null
         @($global:HealthPostFixture.Calls | Where-Object { $_.Method -eq 'Post' -and $_.Uri -like '*/appRoleAssignments' }).Count | Should -Be 0

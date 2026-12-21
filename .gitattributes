@@ -3,6 +3,7 @@
 /scripts/vendor/Azd.DeploymentValidation/* text eol=lf
 /infra/workflow-definition.json text eol=lf
 /infra/lifecycle-workflow-definition.json text eol=lf
+/infra/lifecycle-workflow-definition.v2.json text eol=lf
 /scripts/Export-LifecycleFixture.ps1 text eol=lf
 /scripts/Health.LifecycleFixture.psm1 text eol=lf
 /tests/LifecycleFixture.Tests.ps1 text eol=lf

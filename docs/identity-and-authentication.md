@@ -1,28 +1,36 @@
 # Identity and authentication
 
-## Azure operator
+## Before running azd up
 
-The operator uses the normal `azd` and Azure CLI browser or operating-system sign-in flow. The selected Azure subscription and tenant must be the intended deployment scope. The operator needs permission to select or create the resource group and a Graph context that can inspect and assign the workload roles during postprovision.
+Use PowerShell 7.6 or later on Windows with the normal `azd` and Azure CLI browser or operating-system sign-in. Confirm both tools are using the intended AzureCloud tenant and subscription. The Teams channel link must belong to that tenant. The channel must be accessible to the approved Teams sender.
 
-## Microsoft Graph consent authority
+| Identity | Authorization used by this template |
+| --- | --- |
+| Azure deployment operator | Azure RBAC to select or create the resource group, provision the deployment, write both Logic Apps and the Teams API connection, and create or manage the environment Key Vault and its access policy. The preprovision hook grants the selected Azure CLI operator secret get/set on that vault and stores the Key Vault reference in azd. |
+| Graph assignment operator | The Windows postprovision hook uses the signed-in **Azure CLI application's delegated Microsoft Graph token** in the selected tenant. The [role assignment API](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-approleassignments) documents delegated `Application.Read.All` plus `AppRoleAssignment.ReadWrite.All` as least privileged for this write. A **Privileged Role Administrator or Global Administrator** must be authorized for assignment of Microsoft Graph application roles. This role does not give the Azure CLI token missing scopes. |
+| Teams sender | The user authorizes the Microsoft Teams API connection in the browser. The connector posts as that user to the selected channel. Check Teams entitlement and access to that exact channel before starting. This is independent of Azure RBAC and the Graph workload application roles. |
 
-The two workload roles below are Microsoft Graph application permissions. Tenant-wide consent or assignment of these Graph app roles must be completed by a **Global Administrator or Privileged Role Administrator**. This is separate from Azure resource deployment and Teams connection consent. The current postprovision hook performs the assignment with the deploying operator's delegated Graph token, so a deployment operator without the required Graph context may leave Azure resources and a Teams connection present while postprovision fails.
+If Azure and Graph duties are split, plan who will complete the recorded postprovision step. The hook still needs effective directory read access to confirm a pre-staged assignment. Confirm the exact client, tenant, signed-in operator, and appropriate scopes before relying on that session. Do not grant broader access to the shared CLI client to get past a failed preflight. [Microsoft Graph admin consent guidance](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent)
 
 ## Workload identities
 
-Each Logic App has a system-assigned managed identity:
+Bicep creates two distinct system-assigned managed identities. Azure Logic Apps HTTP actions use their own identity with Microsoft Graph as the audience.
 
-| Identity | Microsoft Graph application role | Purpose |
+| Identity | Microsoft Graph application role | Actual runtime calls |
 | --- | --- | --- |
-| Alert workflow | `HealthMonitoringAlert.Read.All` | Read health-alert details after receiving notifications |
-| Lifecycle workflow | `HealthMonitoringAlertConfig.ReadWrite.All` | Create, inspect, and renew health-alert subscriptions |
+| Alert workflow | `HealthMonitoringAlert.Read.All` | Reads alert details after validating the notification. The separately authorized Teams connector posts the message. |
+| Lifecycle workflow | `HealthMonitoringAlertConfig.ReadWrite.All` | Lists, creates, reads back and renews subscriptions for `/reports/healthmonitoring/alerts` at `/beta/subscriptions`. This is the client that owns subscriptions created by the deployed workflow. |
 
-These roles are granted during `postprovision` using the operator's delegated Graph token after the Graph consent boundary is satisfied. The template does not create an app registration or store an app client secret. It does store a separate random Graph notification `clientState` in an environment-bound Key Vault. The selected provisioning operator receives secret get/set access through a vault access policy; the Logic App managed identities do not receive Key Vault access because the secure value is injected during deployment.
+Keep the lifecycle workflow and its system-assigned identity together until subscription teardown completes. Replacing it creates a different Graph client. The template registers no separate application and stores no app client secret. The independent notification `clientState` is a random Key Vault secret injected as a secure deployment parameter. The Logic App identities do not need Key Vault access.
 
-## Teams consent
+## Teams consent and readiness
 
-The Teams API connection is created in Azure, then a browser consent link is printed when authorization is required. Complete it with the user or service account that should appear as the sender of Teams messages. The deployment waits for the connection to report ready; type `skip` only when deliberately postponing consent, then rerun `azd hooks run postprovision`.
+Each postprovision run writes the Teams API connection and requests a browser consent link from Azure for that exact resource. It displays the link only when Azure returns one and does not report the connection already authenticated. A rerun is therefore an Azure write even if the connection already exists. It uses the current Azure CLI user's Graph `/me` object ID and the selected tenant as the link context. Resolve the intended sender before requesting a link. Use the link only for the approved sender and exact connection. A static link, a link for another account or tenant, and the signed Graph callback URL are unsuitable. Keep link values, tokens and callback URLs out of shared logs and issues.
+
+The prompt's `skip` exits postprovision before assigning either workload role. A missing link can leave an unauthorized connection even though the script reaches the deployment summary. Confirm the exact connection reports `Authenticated`, `Connected`, or `Ready`. Then verify the sender and target independently of the Graph subscription result. See [postprovision troubleshooting](operations.md#rerun-and-recover).
+
+Microsoft Graph supports both [delegated and application permissions](https://learn.microsoft.com/en-us/graph/api/subscription-post-subscriptions?view=graph-rest-beta) for the Health Monitoring alert resource. An explicitly approved client can test the subscription lifecycle with a disposable HTTPS callback without a Teams connector. That trial does not qualify the maintained deployment or Teams delivery.
 
 ## Security boundaries
 
-The health-monitoring endpoint uses Microsoft Graph `/beta` resources. Validate the beta API behavior and the tenant's licensing/availability before production use. Keep the Teams channel link and deployment outputs private; never copy tokens or consent-link contents into logs or issues. `azd down` removes the Azure identities and therefore does not automatically remove a Graph subscription created by the lifecycle workflow.
+Microsoft Graph health monitoring uses beta APIs. Verify the intended tenant's Health Monitoring entitlement and the Teams sender's separate Teams entitlement before relying on a delivery route. Keep the Teams channel link and generated authorization link in the approved operator flow. Keep tokens, clientState values and signed callback URLs out of logs, shared output and issue reports. Follow the [separate subscription cleanup](operations.md#cleanup) before removing the lifecycle identity.

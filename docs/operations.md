@@ -26,13 +26,22 @@ ran, diagnose destination or consent problems, and check Teams before replay.
 
 ## Rerun and recover
 
-The prompts reuse values stored in the `azd` environment. If Teams consent was skipped or interrupted, complete the browser flow and run:
+The prompts reuse values stored in the selected azd environment. If bootstrap stops, check the failing step and current Azure resource state before rerunning. Both workflows are already Enabled after provisioning, and a lifecycle run can fail before its Graph role propagates.
+
+| Observation | Check before rerunning |
+| --- | --- |
+| ARM or Key Vault 403 | Confirm azd and Azure CLI are in the same intended AzureCloud tenant and subscription. Check effective Azure permissions at the selected group and vault, including vault access policy and secret get/set. These errors do not establish a missing Graph scope. |
+| Graph 403 while reading service principals or assigning app roles | Confirm the exact delegated Azure CLI client and signed-in tenant. Check the granted scopes and the operator's effective Entra role. For the assignment write, the documented least-privileged scopes are `Application.Read.All` plus `AppRoleAssignment.ReadWrite.All`. Graph app-role assignment requires the authorized Privileged Role Administrator or Global Administrator. If assignments were pre-staged, verify the two exact service principals and the CLI context's read access. Azure Owner and Teams Administrator do not replace Graph grant authority. |
+| Teams consent skipped, link missing, or connection not ready | Skipping exits before workload role assignment. If no link is shown, inspect the exact connection's status in Azure. Confirm that the approved Teams user is entitled to use Teams and can post to the exact channel. An authorized sender can complete the existing connection's supported browser authorization flow. The hook's generated URL is bound to the Azure CLI user and tenant used to request it. Keep the contents out of copied outputs. Inspect readiness again after consent. |
+| Lifecycle Graph 401 or 403 | Inspect the lifecycle run and the **lifecycle** managed identity's exact Graph app-role assignment. Confirm it has propagated. A successful operator sign-in or Teams connection does not establish the lifecycle identity's effective Graph permission. |
+
+When the exact scope, effective rights and connection are confirmed, resume the supported bootstrap. This rewrites the connection, requests a consent link and reconciles Graph role assignments. Use a read-only status check if you just need to inspect readiness.
 
 ```powershell
 azd hooks run postprovision
 ```
 
-The Graph role assignments and subscription lifecycle operations are designed to be idempotent. A 403 while assigning a Graph application role requires a **Global Administrator or Privileged Role Administrator** to complete or authorize the Graph consent/assignment step; a Teams or Azure role cannot substitute for it. Investigate the exact Azure, Teams, and Graph error before rerunning; do not bypass consent or tenant validation.
+The deployment summary is a status snapshot. Verify both workload roles and inspect one successful lifecycle create or renewal on the same Graph ID. The workflow runs daily in UTC, requests 42,300 minutes (29 days and 9 hours) per create or renewal, and renews with 10 days or less remaining. A failed or timed-out renewal can relay a Teams warning with 7 days or less remaining. Check the separate Graph readback for an accepted expiration, and use an authorized current Graph read for freshness. An ARM run-history timestamp or a Teams warning alone cannot prove renewal.
 
 The Graph notification `clientState` is generated once as a random Key Vault secret and reused by every ordinary redeployment. Graph's subscription list omits `clientState`; the lifecycle workflow stops if that listing has another page or multiple matches for the exact callback, then retrieves the sole matching subscription by ID and verifies its callback, resource, change type, and `clientState` before renewal. A missing or mismatched detail response fails closed. The workflow does not adopt, renew, or delete a mismatched subscription. A legacy deployment with no `GRAPH_SUBSCRIPTION_CLIENT_STATE` Key Vault reference also stops before changing the receiver. These cases require the following explicit migration or rotation procedure:
 
@@ -70,9 +79,12 @@ The completion receipt contains the selected resource IDs, old-subscription ID a
 
 ## Cleanup
 
-Graph subscription cleanup requires separate authorization. Disable the exact lifecycle workflow and confirm it is **Disabled** before removing the subscription or its Azure callback. Use the complete-list and exact-detail ownership checks above. The lifecycle workflow sends each create or renewal once per run and checks the exact ID, callback, resource, change type, clientState and requested expiration through an independent Graph readback. If the write response is uncertain or the readback differs, reconcile the exact subscription before another write.
+Graph subscription cleanup requires separate authorization. Keep the exact lifecycle managed identity, receiver, and callback available during reconciliation. Disable the lifecycle workflow and verify **Disabled** before removing the subscription or callback. Subsequent provisioning re-enables the workflow, so keep provisioning paused during cleanup.
 
-Remove only the verified subscription ID through the authorized Graph administration path. Confirm its absence through an exact Graph read and an unambiguous complete listing. After an uncertain DELETE, use read-only reconciliation first and retain the uncertainty in the receipt. Permission and transport errors cannot establish absence. Then remove the selected Azure environment and verify its resource group is absent. The template does not automatically remove tenant-side subscriptions.
+1. Capture the creating client and subscription ID if known. Otherwise use an authorized complete listing and the exact-detail [ownership checks above](#rerun-and-recover). Compare the ID, signed callback, resource, change type and clientState without retaining their sensitive values. An empty or incomplete listing from an unrelated client cannot establish absence.
+2. Prefer a separately authorized Graph operation under the creating identity when an approved execution path for that exact identity exists. The deployed workflow owns subscriptions through its system-assigned identity. Signing in as the deployment administrator does not adopt that identity, and this repository has no owner-run delete action. For a disposable subscription created through a separate delegated client, retain that exact client and user context if it is authorized for deletion. A Global Administrator with delegated `Subscription.Read.All` can inventory other clients' subscriptions, but inventory authorization alone does not authorize deletion. If no effective exact-ID delete path is already available, keep the lifecycle disabled and wait for confirmed expiry using an authoritative Graph read. No new permission is needed solely to force immediate cleanup.
+3. Delete only the verified ID if authorized, and confirm exact-ID absence and a complete unambiguous listing. After an uncertain DELETE, reconcile through read-only requests before taking any further action. Authorization or transport errors do not prove absence.
+4. After subscription absence is proven, remove the selected Azure environment and verify its resource group is absent. The template performs no automatic tenant-side Graph cleanup.
 
 ```powershell
 azd down --purge --force

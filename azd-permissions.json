@@ -47,7 +47,7 @@
       "rationale": "The optional read-only deployment validator reads the existing connection status. It does not authorize, modify, or send through the connection and does not assign this permission.",
       "evidenceState": "code",
       "evidence": [
-          { "path": "scripts/Health.Validation.psm1", "sha256": "9a2ce3943d3e54f214f133b8d2942f0e3aff113502e8d5e670dd7e52ded038f3" }
+          { "path": "scripts/Health.Validation.psm1", "sha256": "554c0c631da79904977dbb9086df0d242e0d2c9b584e0dc1c32127301dfa0d46" }
       ]
     },
     {
@@ -62,7 +62,7 @@
       "rationale": "The optional read-only deployment validator uses typed exact-resource endpoint construction to read latest run metadata and the safe Compose_expiration action. That action is treated only as requested-expiration evidence and never as authoritative Graph subscription freshness. The validator avoids subscription-create outputs and does not start, change, or delete a workflow or Graph subscription.",
       "evidenceState": "code",
       "evidence": [
-          { "path": "scripts/Health.Validation.psm1", "sha256": "9a2ce3943d3e54f214f133b8d2942f0e3aff113502e8d5e670dd7e52ded038f3" }
+          { "path": "scripts/Health.Validation.psm1", "sha256": "554c0c631da79904977dbb9086df0d242e0d2c9b584e0dc1c32127301dfa0d46" }
       ]
     },
     {

@@ -12,6 +12,7 @@ function Import-AzdEnvironment {
         }
 
         $parts = $line.Split('=', 2)
+        if ($parts[0] -eq 'GRAPH_NOTIFICATION_URL') { continue }
         $name = $parts[0]
         $value = $parts[1].Trim('"')
         Set-Item -Path "env:$name" -Value $value

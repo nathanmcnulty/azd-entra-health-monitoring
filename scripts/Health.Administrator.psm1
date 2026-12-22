@@ -73,7 +73,7 @@ function Read-HealthTokenClaims([string] $Token) {
     try {
         $payload = $segments[1].Replace('-', '+').Replace('_', '/')
         $payload += '=' * ((4 - ($payload.Length % 4)) % 4)
-        $claims = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json -AsHashtable
+        $claims = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json -AsHashtable -NoEnumerate
         if ($claims -is [System.Collections.IDictionary]) { $claims }
     }
     catch { return }
@@ -173,4 +173,4 @@ function Test-HealthAdministratorContext {
     New-HealthAdministratorCheck ManagedIdentities Deferred 'After provisioning, verify HealthMonitoringAlert.Read.All on the alert identity and HealthMonitoringAlertConfig.ReadWrite.All on the lifecycle identity.'
 }
 
-Export-ModuleMember -Function Resolve-HealthTeamsChannel, Test-HealthAdministratorContext, Test-HealthGuidString
+Export-ModuleMember -Function Resolve-HealthTeamsChannel, Test-HealthAdministratorContext, Test-HealthGuidString, Read-HealthTokenClaims

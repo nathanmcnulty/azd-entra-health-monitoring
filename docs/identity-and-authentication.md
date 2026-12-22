@@ -22,6 +22,8 @@ Remove-Variable channelLink
 
 The preflight uses the existing Azure CLI session for one exact ARM subscription GET and in-memory Graph token metadata. It checks the Teams link structure and tenant without contacting the channel. A malformed link, mismatched context, or unverified Enabled subscription stops the check. Missing delegated scopes are reported explicitly. Unknown Azure write access, Entra role, or Teams readiness do not make the command fail. Verify these independently before relying on them. Workload assignments are deferred until the identities exist. This command does not authenticate interactively, request consent, or initialize an azd environment.
 
+The separate `GraphShutdownInventory` result checks whether the cached Graph token declares the role and scopes needed for the [shutdown inventory](operations.md#cleanup). A pass is an advisory claims check. Before shutdown, confirm the chosen client can list across applications and read the exact Graph subscription while it is still present. The provisioning operator, Graph inventory reader, and lifecycle managed identity can be different principals. The lifecycle managed identity remains the subscription owner. An Azure CLI sign-in or a passing assignment preflight does not supply the shutdown permissions. [Azure CLI maintainer notes on preauthorized Graph scopes](https://github.com/Azure/azure-cli/issues/30878)
+
 ## Workload identities
 
 Bicep creates two distinct system-assigned managed identities. Azure Logic Apps HTTP actions use their own identity with Microsoft Graph as the audience.

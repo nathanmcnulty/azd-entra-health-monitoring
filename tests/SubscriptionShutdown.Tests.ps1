@@ -1,4 +1,6 @@
 BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '../scripts/Health.Administrator.psm1')
+    $preflight = Join-Path $PSScriptRoot '../scripts/Test-AdministratorPreflight.ps1'
     $shutdown = Join-Path $PSScriptRoot '../scripts/Test-SubscriptionShutdown.ps1'
     function New-Response($Body, $Status = 200) {
         [pscustomobject] @{ StatusCode = $Status; Content = ConvertTo-Json -InputObject $Body -Depth 10 -Compress }
@@ -41,11 +43,12 @@ Describe 'Health pre-down subscription verification' {
                 scp = 'Subscription.Read.All HealthMonitoringAlertConfig.Read.All'
                 wids = @('62e90394-69f5-4237-9190-012177145e10')
             }
+            ArmToken = 'synthetic-arm-token'
             LifecycleReads = 0
             ChangeWorkflow = $false
         }
 
-        Mock az {
+        $azMock = {
             $global:LASTEXITCODE = 0
             if ($args[1] -eq 'show') {
                 ConvertTo-Json -Compress @{
@@ -54,13 +57,16 @@ Describe 'Health pre-down subscription verification' {
                     state = 'Enabled'
                     environmentName = 'AzureCloud'
                 }
-            } elseif ($args -contains 'https://management.azure.com/') { 'synthetic-arm-token' }
+            } elseif ($args -contains 'https://management.azure.com/') { $global:HealthShutdownTestFixture.ArmToken }
             elseif ($args -contains 'https://graph.microsoft.com/') {
                 $json = ConvertTo-Json $global:HealthShutdownTestFixture.Claims -Depth 8 -Compress
                 $part = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
                 "fake.$part.signature"
             } else { throw 'Unexpected synthetic CLI invocation.' }
         }
+
+        Mock az -MockWith $azMock
+        Mock az -ModuleName Health.Administrator -MockWith $azMock
 
         Mock Invoke-WebRequest {
             if ($Method -ne 'Get' -or $MaximumRedirection -ne 0) { throw 'Unexpected HTTP method or redirection policy.' }
@@ -109,6 +115,59 @@ Describe 'Health pre-down subscription verification' {
 
     AfterEach {
         Remove-Variable HealthShutdownTestFixture -Scope Global -ErrorAction SilentlyContinue
+    }
+
+    It 'separates provisioning, subscription ownership and pre-down Graph inventory in the admin flow' {
+        $fixture = $global:HealthShutdownTestFixture
+        $operator = '00000000-0000-0000-0000-000000000010'
+        $inventoryReader = '00000000-0000-0000-0000-000000000011'
+        $cliClient = '04b07795-8ddb-461a-bbee-02f9e1bf7b46'
+        $arm = @{ tid = $target.TenantId; oid = $operator; aud = 'https://management.azure.com/'; appid = $cliClient }
+        $part = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($arm | ConvertTo-Json -Compress))).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+        $fixture.ArmToken = "fake.$part.signature"
+
+        Mock Invoke-RestMethod {
+            if ($Method -ne 'Get' -or $Uri -notlike 'https://management.azure.com/subscriptions/*') { throw 'Unexpected provider call during preflight.' }
+            [pscustomobject] @{
+                subscriptionId = $global:HealthShutdownTestFixture.Target.SubscriptionId
+                tenantId = $global:HealthShutdownTestFixture.Target.TenantId
+                state = 'Enabled'
+            }
+        } -ModuleName Health.Administrator
+
+        $inventoryClaims = $fixture.Claims.Clone()
+        $fixture.Claims.oid = $operator
+        $fixture.Claims.appid = $cliClient
+        $fixture.Claims.scp = 'Application.Read.All AppRoleAssignment.ReadWrite.All'
+        $fixture.Claims.wids = @('e8611ab8-c189-46e8-94e1-60213ab1f814')
+        $teams = "https://teams.microsoft.com/l/channel/19%3Atest%40thread.tacv2/General?groupId=$operator&tenantId=$($target.TenantId)"
+        $report = & $preflight -TenantId $target.TenantId -SubscriptionId $target.SubscriptionId -TeamsChannelLink $teams
+        ($report | Where-Object Check -eq GraphDelegatedScopes).Status | Should -Be 'Passed'
+        ($report | Where-Object Check -eq GraphShutdownInventory).Status | Should -Be 'Missing'
+        Should -Invoke Invoke-RestMethod -ModuleName Health.Administrator -Times 1 -Exactly
+
+        { & $shutdown @target } | Should -Throw '*cross-application inventory*'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri.Host -eq 'graph.microsoft.com' }
+
+        # Cross-application reads use a distinct already authorized delegated operator.
+        $fixture.Claims = $inventoryClaims
+        $fixture.Claims.oid = $inventoryReader
+        $fixture.Claims.appid = $cliClient
+        $fixture.Graph.value = @(@{
+            id = $target.GraphSubscriptionId
+            resource = '/reports/healthmonitoring/alerts'
+            creatorId = $target.LifecyclePrincipalId
+        })
+        { & $shutdown @target } | Should -Throw '*recorded Graph subscription is still listed*'
+        $fixture.Graph.value = @()
+        $fixture.ExactStatus = 403
+        { & $shutdown @target } | Should -Throw '*Exact Graph subscription read returned HTTP 403*'
+        $fixture.ExactStatus = 404
+        $receipt = & $shutdown @target
+        $receipt.Result | Should -Be 'OwnerBoundAbsenceObserved'
+        $receipt.LifecyclePrincipalId | Should -Be $target.LifecyclePrincipalId
+        $receipt.LifecyclePrincipalId | Should -Not -Be $inventoryReader
+        $receipt.LifecyclePrincipalId | Should -Not -Be $operator
     }
 
     It 'observes owner-bound absence with a terminal run, complete listing, and exact 404' {

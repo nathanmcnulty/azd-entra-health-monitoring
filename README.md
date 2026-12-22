@@ -83,13 +83,7 @@ Use `azd hooks run postprovision` to resume Teams consent or bootstrap steps aft
 
 ## Cleanup
 
-First disable the lifecycle workflow and keep its managed identity and callback until the exact Graph subscription is deleted or confirmed expired. Verify absence using the [subscription cleanup procedure](docs/operations.md#cleanup). Then remove the Azure resources created for the current `azd` environment:
-
-```powershell
-azd down --purge --force
-```
-
-This removes the Logic Apps, Teams connection, managed identities, and environment-owned Key Vault. Key Vault soft-delete retention may require recovery or separately authorized purge before reusing the same environment name. The Graph subscription requires the separate cleanup above.
+First disable the lifecycle workflow, allow existing runs to finish, and keep its managed identity and callback until the exact Graph subscription is deleted or confirmed expired. Follow the [subscription cleanup and read-only verification procedure](docs/operations.md#cleanup) before running `azd down`. Verify the selected azd environment at the confirmation prompt and keep Key Vault soft-delete retention unless purge is separately authorized.
 
 ## Security
 

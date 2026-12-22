@@ -77,7 +77,7 @@
       "rationale": "The optional preflight confirms the selected tenant and Enabled subscription with one ARM GET. It inspects existing Azure CLI Graph token metadata in memory and makes no Graph requests or grants.",
       "evidenceState": "code",
       "evidence": [
-        { "path": "scripts/Health.Administrator.psm1", "sha256": "d9b198acee5861cc0fee69f74053431697610648576da5fb5f1130bad461c0af" }
+        { "path": "scripts/Health.Administrator.psm1", "sha256": "d59308817fdfe0e7485817ad3adb6ca9ef6402a02c22d043c3da1903443af52e" }
       ]
     }
   ],

@@ -178,13 +178,7 @@ $initialRuns = Read-DrainedLifecycleRuns
 $graphBase = 'https://graph.microsoft.com'
 $graphToken = Get-ShutdownToken "$graphBase/"
 $claims = Read-HealthTokenClaims $graphToken
-$globalAdministrator = '62e90394-69f5-4237-9190-012177145e10'
-if (-not $claims -or -not (Test-HealthGuidString $claims['tid']) -or $claims['tid'] -ine $TenantId.ToString() -or
-    $claims['aud'] -isnot [string] -or $claims['aud'] -notin @($graphBase, "$graphBase/", '00000003-0000-0000-c000-000000000000') -or
-    $claims['scp'] -isnot [string] -or $claims['scp'].Split(' ') -cnotcontains 'Subscription.Read.All' -or
-    ($claims['scp'].Split(' ') -cnotcontains 'HealthMonitoringAlertConfig.Read.All' -and
-        $claims['scp'].Split(' ') -cnotcontains 'HealthMonitoringAlertConfig.ReadWrite.All') -or
-    $claims['wids'] -isnot [array] -or $claims['wids'] -inotcontains $globalAdministrator) {
+if (-not (Test-HealthShutdownGraphClaims -Claims $claims -TenantId $TenantId)) {
     throw 'The cached Graph context does not show the tenant, Global Administrator role, delegated Subscription.Read.All and Health subscription read scope needed for cross-application inventory.'
 }
 $graphListUri = "$graphBase/beta/subscriptions"

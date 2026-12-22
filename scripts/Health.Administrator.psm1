@@ -79,6 +79,20 @@ function Read-HealthTokenClaims([string] $Token) {
     catch { return }
 }
 
+function Test-HealthShutdownGraphClaims {
+    param([AllowNull()][System.Collections.IDictionary] $Claims, [guid] $TenantId)
+
+    if (-not $Claims -or -not (Test-HealthGuidString $Claims['tid']) -or $Claims['tid'] -ine $TenantId.ToString() -or
+        $Claims['aud'] -isnot [string] -or $Claims['aud'] -notin @('https://graph.microsoft.com', 'https://graph.microsoft.com/', '00000003-0000-0000-c000-000000000000') -or
+        $Claims['scp'] -isnot [string] -or $Claims['wids'] -isnot [array] -or
+        $Claims['wids'] -inotcontains '62e90394-69f5-4237-9190-012177145e10') {
+        return $false
+    }
+    $scopes = $Claims['scp'].Split(' ')
+    return 'Subscription.Read.All' -cin $scopes -and
+        ('HealthMonitoringAlertConfig.Read.All' -cin $scopes -or 'HealthMonitoringAlertConfig.ReadWrite.All' -cin $scopes)
+}
+
 function New-HealthAdministratorCheck([string] $Check, [string] $Status, [string] $Guidance) {
     [pscustomobject] @{ Check = $Check; Status = $Status; Guidance = $Guidance }
 }
@@ -167,10 +181,20 @@ function Test-HealthAdministratorContext {
         }
     }
 
+    if (-not $graphClaims) {
+        New-HealthAdministratorCheck GraphShutdownInventory Unknown 'The cached Graph token was not inspectable. Before shutdown, verify an already authorized cross-application Graph inventory context separately.'
+    }
+    elseif (Test-HealthShutdownGraphClaims -Claims $graphClaims -TenantId $TenantId) {
+        New-HealthAdministratorCheck GraphShutdownInventory Passed 'The cached Graph token declares the shutdown inventory role and scopes. This check made no Graph request. Verify the client can list subscriptions and read the exact owned subscription while it is present.'
+    }
+    else {
+        New-HealthAdministratorCheck GraphShutdownInventory Missing 'The cached Graph token lacks the shutdown inventory role or scopes. Assignment readiness does not establish shutdown access. Use an already authorized inventory context or keep teardown on hold.'
+    }
+
     New-HealthAdministratorCheck AzureDeploymentAccess Unknown 'An ARM subscription read does not prove Azure deployment or Key Vault permissions. Verify effective access on the intended resource group and vault.'
     New-HealthAdministratorCheck GraphAdministrator Unknown 'Verify active Privileged Role Administrator or Global Administrator authority for any Graph application-role writes. Token scope and Azure RBAC do not establish that authority.'
     New-HealthAdministratorCheck TeamsConnector Unknown 'Verify the designated sender has Teams entitlement and can post to the exact channel. Inspect connection readiness after the separate browser flow.'
     New-HealthAdministratorCheck ManagedIdentities Deferred 'After provisioning, verify HealthMonitoringAlert.Read.All on the alert identity and HealthMonitoringAlertConfig.ReadWrite.All on the lifecycle identity.'
 }
 
-Export-ModuleMember -Function Resolve-HealthTeamsChannel, Test-HealthAdministratorContext, Test-HealthGuidString, Read-HealthTokenClaims
+Export-ModuleMember -Function Resolve-HealthTeamsChannel, Test-HealthAdministratorContext, Test-HealthGuidString, Read-HealthTokenClaims, Test-HealthShutdownGraphClaims

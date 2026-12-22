@@ -11,6 +11,7 @@ function Import-AzdEnvironment {
     foreach ($line in @($values)) {
         if ([string]::IsNullOrWhiteSpace($line) -or -not $line.Contains('=')) { continue }
         $parts = $line.Split('=', 2)
+        if ($parts[0] -eq 'GRAPH_NOTIFICATION_URL') { continue }
         Set-Item -Path "env:$($parts[0])" -Value $parts[1].Trim('"')
     }
 }

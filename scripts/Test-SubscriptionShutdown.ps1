@@ -40,14 +40,27 @@ function Read-ShutdownResponse([uri] $Uri, [string] $Token, [string] $Operation,
     }
     catch { throw "$Operation could not be completed." }
 
-    if ($AllowNotFound -and $response.StatusCode -eq 404) { return $null }
-    if ($response.StatusCode -ne 200) { throw "$Operation returned HTTP $($response.StatusCode)." }
+    $notFound = $AllowNotFound -and $response.StatusCode -eq 404
+    if ($response.StatusCode -ne 200 -and -not $notFound) { throw "$Operation returned HTTP $($response.StatusCode)." }
     try {
         $document = [Text.Json.JsonDocument]::Parse([string] $response.Content)
         try {
             $root = $document.RootElement
             if ($root.ValueKind -ne [Text.Json.JsonValueKind]::Object) { throw "$Operation returned an invalid response shape." }
             Assert-UniqueShutdownJsonProperties $root
+            if ($notFound) {
+                $graphError = [Text.Json.JsonElement]::new()
+                $code = [Text.Json.JsonElement]::new()
+                if (@($root.EnumerateObject()).Count -ne 1 -or
+                    -not $root.TryGetProperty('error', [ref]$graphError) -or
+                    $graphError.ValueKind -ne [Text.Json.JsonValueKind]::Object -or
+                    -not $graphError.TryGetProperty('code', [ref]$code) -or
+                    $code.ValueKind -ne [Text.Json.JsonValueKind]::String -or
+                    [string]::IsNullOrWhiteSpace($code.GetString())) {
+                    throw "$Operation returned an invalid Graph error envelope."
+                }
+                return $null
+            }
             foreach ($property in $root.EnumerateObject()) {
                 if ($property.Name -ieq 'error') { throw "$Operation returned an error envelope." }
             }
@@ -55,7 +68,10 @@ function Read-ShutdownResponse([uri] $Uri, [string] $Token, [string] $Operation,
         }
         finally { $document.Dispose() }
     }
-    catch { throw "$Operation returned invalid or ambiguous JSON." }
+    catch {
+        if ($notFound) { throw "$Operation returned HTTP 404 without an unambiguous Graph error envelope." }
+        throw "$Operation returned invalid or ambiguous JSON."
+    }
 }
 
 function Test-ShutdownContinuationQuery([uri] $Uri, [string] $NextLinkProperty) {
@@ -85,9 +101,13 @@ function Read-ShutdownCollection([uri] $First, [string] $Token, [string] $Operat
             $item
         }
 
-        $continuationKeys = @($result.Keys | Where-Object { $_ -iin @('nextLink', '@odata.nextLink') })
+        # A JSON member called Keys can shadow the dictionary's adapted property.
+        $continuationKeys = @($result.psbase.Keys | Where-Object {
+            [StringComparer]::OrdinalIgnoreCase.Equals($_, 'nextLink') -or
+                [StringComparer]::OrdinalIgnoreCase.Equals($_, '@odata.nextLink')
+        })
         if ($continuationKeys.Count -eq 0) { return }
-        if ($continuationKeys.Count -ne 1 -or $continuationKeys[0] -cne $NextLinkProperty) {
+        if ($continuationKeys.Count -ne 1 -or -not [StringComparer]::Ordinal.Equals($continuationKeys[0], $NextLinkProperty)) {
             throw "$Operation returned an ambiguous continuation."
         }
         $next = $result[$NextLinkProperty]

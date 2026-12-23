@@ -36,7 +36,8 @@ Describe 'Health pre-down subscription verification' {
             RunsLast = @{ value = @() }
             RunsRaw = $null
             ExactStatus = 404
-            Exact = @{ error = @{ message = 'synthetic-provider-detail' } }
+            Exact = @{ error = @{ code = 'ResourceNotFound'; message = 'synthetic-provider-detail' } }
+            ExactRaw = $null
             Claims = @{
                 tid = $target.TenantId
                 aud = 'https://graph.microsoft.com'
@@ -99,13 +100,19 @@ Describe 'Health pre-down subscription verification' {
                     return New-Response $global:HealthShutdownTestFixture.Runs
                 }
                 '/beta/subscriptions' {
-                    if ($Uri.Query -eq '?%24skiptoken=opaque%3D%26%2B') { return New-Response $global:HealthShutdownTestFixture.GraphLast }
+                    if ($Uri.Query -cin @('?%24skiptoken=opaque%3D%26%2B','?%24skip=2')) { return New-Response $global:HealthShutdownTestFixture.GraphLast }
                     if ($global:HealthShutdownTestFixture.GraphRaw) {
                         return [pscustomobject] @{ StatusCode = 200; Content = $global:HealthShutdownTestFixture.GraphRaw }
                     }
                     return New-Response $global:HealthShutdownTestFixture.Graph
                 }
                 "/beta/subscriptions/$($global:HealthShutdownTestFixture.Target.GraphSubscriptionId)" {
+                    if ($null -ne $global:HealthShutdownTestFixture.ExactRaw) {
+                        return [pscustomobject] @{
+                            StatusCode = $global:HealthShutdownTestFixture.ExactStatus
+                            Content = $global:HealthShutdownTestFixture.ExactRaw
+                        }
+                    }
                     return New-Response $global:HealthShutdownTestFixture.Exact $global:HealthShutdownTestFixture.ExactStatus
                 }
                 default { throw 'Unexpected synthetic HTTP route.' }
@@ -230,6 +237,48 @@ Describe 'Health pre-down subscription verification' {
         $global:HealthShutdownTestFixture.GraphLast.value = @(@{ id = $target.GraphSubscriptionId; resource = '/users' })
         { & $shutdown @target } | Should -Throw '*recorded Graph subscription is still listed*'
         Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri.AbsolutePath -like '/beta/subscriptions/*' }
+    }
+
+    It 'follows Graph continuation even when ordinary Keys metadata shadows the dictionary' {
+        $fixture = $global:HealthShutdownTestFixture
+        $fixture.Graph['Keys'] = @()
+        $fixture.Graph['@odata.nextLink'] = 'https://graph.microsoft.com/beta/subscriptions?%24skiptoken=opaque%3D%26%2B'
+        $fixture.GraphLast.value = @(@{
+            id = '00000000-0000-0000-0000-000000000005'
+            resource = '/reports/healthmonitoring/alerts'
+            creatorId = $target.LifecyclePrincipalId
+        })
+        { & $shutdown @target } | Should -Throw '*created by the selected lifecycle owner*'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri.AbsolutePath -like '/beta/subscriptions/*' }
+    }
+
+    It 'follows ARM continuation even when ordinary Keys metadata shadows the dictionary' {
+        $fixture = $global:HealthShutdownTestFixture
+        $fixture.Runs['Keys'] = @()
+        $fixture.Runs['nextLink'] = "https://management.azure.com$lifecycleId/runs?api-version=2019-05-01&%24skiptoken=opaque%3D%26%2B"
+        $fixture.RunsLast.value = @(@{ id = "$lifecycleId/runs/late-run"; properties = @{ status = 'Running' } })
+        { & $shutdown @target } | Should -Throw '*Lifecycle runs have not drained*'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly -ParameterFilter { $Uri.Host -eq 'graph.microsoft.com' }
+    }
+
+    It 'completes a Graph offset page with harmless Keys metadata and a documented error envelope' {
+        $fixture = $global:HealthShutdownTestFixture
+        $fixture.Graph['Keys'] = 'ordinary metadata'
+        $fixture.Graph['@odata.nextLink'] = 'https://graph.microsoft.com/beta/subscriptions?%24skip=2'
+        $fixture.Exact.error.code = 'itemNotFound'
+        (& $shutdown @target).Result | Should -BeExactly 'OwnerBoundAbsenceObserved'
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $Uri.Query -ceq '?%24skip=2' }
+    }
+
+    It 'refuses an ambiguous exact-ID 404 with <Kind>' -ForEach @(
+        @{ Kind = 'an HTML response'; Json = '<html>Not found</html>' }
+        @{ Kind = 'an empty response'; Json = '' }
+        @{ Kind = 'an error without a machine code'; Json = '{"error":{"message":"synthetic"}}' }
+        @{ Kind = 'an array-valued error code'; Json = '{"error":{"code":["ResourceNotFound"]}}' }
+        @{ Kind = 'duplicate error codes'; Json = '{"error":{"code":"ResourceNotFound","code":"ambiguous"}}' }
+    ) {
+        $global:HealthShutdownTestFixture.ExactRaw = $Json
+        { & $shutdown @target } | Should -Throw '*HTTP 404*'
     }
 
     It 'blocks another health subscription belonging to the original principal' {

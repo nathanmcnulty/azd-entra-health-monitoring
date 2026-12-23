@@ -96,6 +96,8 @@ The verifier can only use the currently selected Azure CLI client's cached Graph
     -LifecyclePrincipalId $originalLifecyclePrincipalId -GraphSubscriptionId $graphSubscriptionId
 ```
 
-`OwnerBoundAbsenceObserved` records a disabled and drained lifecycle workflow, no recorded ID or other Health subscription from the recorded principal in the complete Graph listing, and an exact-ID 404. It also checks that the lifecycle workflow did not change during the observation. The verifier does not capture a subscription ID for you or prove absence for an earlier owner generation. Keep provisioning and manual workflow runs paused until down. If the workflow changes, repeat verification.
+`OwnerBoundAbsenceObserved` records a disabled and drained lifecycle workflow, no recorded ID or other Health subscription from the recorded principal in the complete Graph listing, and an exact-ID HTTP 404 with the documented Graph JSON error envelope. An empty, malformed, or intermediary 404 response is inconclusive. [Microsoft Graph error responses](https://learn.microsoft.com/en-us/graph/errors)
+
+The verifier also checks that the lifecycle workflow did not change during the observation. The verifier does not capture a subscription ID for you or prove absence for an earlier owner generation. Keep provisioning and manual workflow runs paused until down. If the workflow changes, repeat verification.
 
 After you verify subscription absence, run `azd down --environment <environment>` and confirm the displayed Azure target before proceeding. Verify that the expected resource group is absent afterward. This is a separate operator action. The template does not invoke Graph cleanup in an azd hook. Keep Key Vault soft-delete retention unless recovery or purge is separately authorized.

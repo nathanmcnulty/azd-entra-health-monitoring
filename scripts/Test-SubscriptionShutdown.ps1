@@ -51,12 +51,15 @@ function Read-ShutdownResponse([uri] $Uri, [string] $Token, [string] $Operation,
             if ($notFound) {
                 $graphError = [Text.Json.JsonElement]::new()
                 $code = [Text.Json.JsonElement]::new()
+                $message = [Text.Json.JsonElement]::new()
                 if (@($root.EnumerateObject()).Count -ne 1 -or
                     -not $root.TryGetProperty('error', [ref]$graphError) -or
                     $graphError.ValueKind -ne [Text.Json.JsonValueKind]::Object -or
                     -not $graphError.TryGetProperty('code', [ref]$code) -or
                     $code.ValueKind -ne [Text.Json.JsonValueKind]::String -or
-                    [string]::IsNullOrWhiteSpace($code.GetString())) {
+                    [string]::IsNullOrWhiteSpace($code.GetString()) -or
+                    -not $graphError.TryGetProperty('message', [ref]$message) -or
+                    $message.ValueKind -ne [Text.Json.JsonValueKind]::String) {
                     throw "$Operation returned an invalid Graph error envelope."
                 }
                 return $null

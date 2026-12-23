@@ -276,6 +276,8 @@ Describe 'Health pre-down subscription verification' {
         @{ Kind = 'an error without a machine code'; Json = '{"error":{"message":"synthetic"}}' }
         @{ Kind = 'an array-valued error code'; Json = '{"error":{"code":["ResourceNotFound"]}}' }
         @{ Kind = 'duplicate error codes'; Json = '{"error":{"code":"ResourceNotFound","code":"ambiguous"}}' }
+        @{ Kind = 'a missing error message'; Json = '{"error":{"code":"ResourceNotFound"}}' }
+        @{ Kind = 'an array-valued error message'; Json = '{"error":{"code":"ResourceNotFound","message":["synthetic"]}}' }
     ) {
         $global:HealthShutdownTestFixture.ExactRaw = $Json
         { & $shutdown @target } | Should -Throw '*HTTP 404*'

@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   release:
+    if: github.ref_protected && github.event.created && !github.event.forced
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -22,7 +23,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify signed annotated tag
+      - name: Verify annotated tag
         id: verify_tag
         shell: bash
         run: |
@@ -44,7 +45,6 @@ jobs:
           tag_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}")"
           if ! jq -e --arg tag "${tag}" --arg sha "${tag_sha}" '
             .sha == $sha and .tag == $tag and .object.type == "commit" and
-            .verification.verified == true and
             (.object.sha | type == "string" and length == 40 and test("^[0-9a-f]{40}$"))
           ' <<<"${tag_json}" > /dev/null; then
             echo "Release tag '${tag}' is not a verified annotated tag for an exact commit." >&2

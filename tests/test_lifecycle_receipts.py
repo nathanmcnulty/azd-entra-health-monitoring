@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import unittest
 
 
@@ -227,5 +228,30 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn('"DELETE"', json.dumps(arm).upper().replace('\\"', '"'))
 
 
+def shutdown_renewal():
+    """Evaluate the synthetic v3 actions for the registered shutdown tests."""
+    for row in STAGES:
+        for changes in (dict(missing=True), dict(patch={'creatorId': TENANT})):
+            rejected, stop = run_stage(*row, **changes)
+            if not stop or rejected['readback'] != 'unresolved' or rejected['creatorId'] is not None:
+                raise AssertionError(f'{row[0]} accepted an unverified creator')
+        receipt, stop = run_stage(*row)
+        if (stop or receipt['readback'] != 'verified' or receipt['creatorId'].lower() != OWNER
+                or receipt['principalId'] != OWNER or receipt['tenantId'] != TENANT
+                or receipt['workflowResourceId'] != RESOURCE or receipt['graphSubscriptionId'] != GRAPH_ID):
+            raise AssertionError(f'{row[0]} did not verify the expected creator and target')
+        if row[0] == 'renew':
+            if (receipt['runId'] != RESOURCE + '/runs/7'
+                    or receipt['observedExpirationUtc'] != REQUEST.replace('Z', '.0000000Z')):
+                raise AssertionError('Unexpected renewal run or observed expiry')
+            fields = ('stage', 'operation', 'readback', 'creatorId', 'tenantId', 'principalId',
+                      'workflowResourceId', 'runId', 'graphSubscriptionId', 'observedExpirationUtc')
+            return {key: receipt[key] for key in fields}
+    raise AssertionError('Missing renewal stage')
+
+
 if __name__ == '__main__':
-    unittest.main(verbosity=2)
+    if sys.argv[1:] == ['--shutdown-renewal']:
+        print(json.dumps(shutdown_renewal()))
+    else:
+        unittest.main(verbosity=2)

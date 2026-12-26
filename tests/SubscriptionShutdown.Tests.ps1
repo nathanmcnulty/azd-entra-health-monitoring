@@ -792,5 +792,142 @@ Describe 'Health pre-down subscription verification' {
                     Should -BeExactly 'QualifiedAbsenceObservedAfterExpiry'
             }
         }
+
+        Context 'Creator handoff from evaluated v3 renewal' {
+            BeforeAll {
+                # Carry the verified workload target into an independent shutdown observation.
+                # Only the synthetic renewal projection crosses the process boundary.
+                $python = if ($IsWindows) { 'python' } else { 'python3' }
+                $evaluator = Join-Path $PSScriptRoot 'test_lifecycle_receipts.py'
+                $output = & $python -I -B $evaluator --shutdown-renewal
+                if ($LASTEXITCODE -ne 0 -or $output -isnot [string]) {
+                    throw 'Expected one v3 renewal from the offline evaluator (Python 3.11+).'
+                }
+                $renewal = $output | ConvertFrom-Json -AsHashtable -DateKind String
+                $renewal.stage | Should -BeExactly 'renew'
+                $renewal.operation | Should -BeExactly 'acknowledged'
+                $renewal.readback | Should -BeExactly 'verified'
+                $renewal.creatorId | Should -Be $renewal.principalId
+            }
+
+            BeforeEach {
+                $lifecycleId = $renewal.workflowResourceId
+                $target.TenantId = $renewal.tenantId
+                $target.SubscriptionId = $lifecycleId.Split('/')[2]
+                $target.ResourceGroup = $lifecycleId.Split('/')[4]
+                $target.LifecyclePrincipalId = $renewal.principalId
+                $target.GraphSubscriptionId = $renewal.graphSubscriptionId
+                foreach ($key in $target.Keys) { $pair[$key] = $target[$key] }
+
+                $fixture.Claims.tid = $renewal.tenantId
+                $arm.tid = $renewal.tenantId
+                $fixture.ArmToken = New-SyntheticReaderToken $arm
+                $fixture.Now = ([datetimeoffset]$renewal.observedExpirationUtc).UtcDateTime.AddDays(-1)
+                $fixture.LifecycleId = $lifecycleId
+                $fixture.Workflow.id = $lifecycleId
+                $fixture.Workflow.identity.tenantId = $renewal.tenantId
+                $fixture.Workflow.identity.principalId = $renewal.principalId
+                $properties = $fixture.Workflow.properties
+                $properties.changedTime = $fixture.Now.AddHours(-1).ToString('o')
+                $properties.definition = Get-Content (Join-Path $PSScriptRoot '../infra/lifecycle-workflow-definition.v3.json') -Raw |
+                    ConvertFrom-Json -AsHashtable -Depth 100 -DateKind String
+                $properties.parameters = @{
+                    LifecycleResourceId = @{ value = $lifecycleId }
+                    LifecycleTenantId = @{ value = $renewal.tenantId }
+                    LifecyclePrincipalId = @{ value = $renewal.principalId }
+                }
+
+                # The renewal run and subscription are both on page two, behind Keys metadata.
+                $fixture.Runs.value[0].id = "$lifecycleId/runs/8"
+                $fixture.Runs['Keys'] = 'ordinary'
+                $fixture.Runs['nextLink'] = "https://management.azure.com$lifecycleId/runs?api-version=2019-05-01&%24skiptoken=opaque%3D%26%2B"
+                $fixture.RunsLast.value = @(@{ id = $renewal.runId; properties = @{ status = 'Succeeded' } })
+                $fixture.Exact.creatorId = $renewal.creatorId
+                $fixture.Exact.id = $renewal.graphSubscriptionId
+                $fixture.Exact.expirationDateTime = $renewal.observedExpirationUtc
+                $fixture.GraphLast.value = @($fixture.Exact.Clone())
+            }
+
+            It 'refuses qualification for <_>' -ForEach @(
+                'wrongListOwner', 'wrongDetailOwner', 'busyRun', 'missingInventoryScope',
+                'missingHealthScope', 'wrongRole', 'unverifiedIntent'
+            ) {
+                switch ($_) {
+                    wrongListOwner { $fixture.GraphLast.value[0].creatorId = $renewal.tenantId }
+                    wrongDetailOwner { $fixture.Exact.creatorId = $renewal.tenantId }
+                    busyRun { $fixture.RunsLast.value[0].properties.status = 'Running' }
+                    missingInventoryScope { $fixture.Claims.scp = 'HealthMonitoringAlertConfig.Read.All' }
+                    missingHealthScope { $fixture.Claims.scp = 'Subscription.Read.All' }
+                    wrongRole { $fixture.Claims.wids = @($renewal.tenantId) }
+                    unverifiedIntent { $pair.VerifiedShutdownRecord = $false }
+                }
+                { & $shutdown @pair -Qualify } | Should -Throw '*inconclusive*'
+                @(Get-ChildItem $folder -Force).Count | Should -Be 0
+            }
+
+            Context 'After expiry' {
+                BeforeEach {
+                    $proof = & $shutdown @pair -Qualify
+                    $proof.Result | Should -BeExactly 'VisibilityQualified'
+                    $proof.Reference | Should -BeExactly (Get-FileHash $positivePath).Hash.ToLowerInvariant()
+                    $listed = $fixture.GraphLast.value[0]
+                    Set-SyntheticAbsence
+                    $fixture.Graph['Keys'] = @()
+                    $fixture.Graph['@odata.nextLink'] = 'https://graph.microsoft.com/beta/subscriptions?%24skip=2'
+                    $fixture.GraphLast.value = @()
+                }
+
+                It 'withholds confirmation for <_>' -ForEach @(
+                    'driftedTenant', 'changedIdentity', 'stillPresent', 'otherOwned', 'denial', 'incomplete'
+                ) {
+                    switch ($_) {
+                        driftedTenant { $properties.parameters.LifecycleTenantId.value = $renewal.principalId }
+                        changedIdentity {
+                            $fixture.Workflow.identity.principalId = $renewal.tenantId
+                            $properties.parameters.LifecyclePrincipalId.value = $renewal.tenantId
+                        }
+                        stillPresent { $fixture.GraphLast.value = @($listed) }
+                        otherOwned {
+                            $listed.id = $renewal.tenantId
+                            $fixture.GraphLast.value = @($listed)
+                        }
+                        denial { $fixture.Exact.error.code = 'Authorization_RequestDenied' }
+                        incomplete { $fixture.GraphLast['@odata.nextLink'] = 'https://example.invalid/partial' }
+                    }
+                    { & $shutdown @pair -Confirm -TrustedQualification -QualificationReference $proof.Reference } |
+                        Should -Throw '*inconclusive*'
+                    Test-Path $postPath | Should -BeFalse
+                    (Get-FileHash $positivePath).Hash.ToLowerInvariant() | Should -BeExactly $proof.Reference
+                }
+
+                It 'links both paginated observations to the renewed owner and subscription' {
+                    $post = & $shutdown @pair -Confirm -TrustedQualification -QualificationReference $proof.Reference
+                    $post.Result | Should -BeExactly 'QualifiedAbsenceObservedAfterExpiry'
+                    $post.Reference | Should -BeExactly (Get-FileHash $postPath).Hash.ToLowerInvariant()
+                    $before = Get-Content $positivePath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+                    $after = Get-Content $postPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+                    foreach ($record in $before,$after) {
+                        $record.phase | Should -BeExactly 'Operational-v3'
+                        $record.principal | Should -Be $renewal.creatorId
+                        $record.tenant | Should -Be $renewal.tenantId
+                        $record.workflow | Should -Be $renewal.workflowResourceId
+                        $record.graphSubscription | Should -Be $renewal.graphSubscriptionId
+                        $record.expiryUtc | Should -BeExactly $renewal.observedExpirationUtc
+                        $record.terminalRunCount | Should -Be 2
+                        $record.graphOperator | Should -Be $fixture.Claims.oid
+                    }
+                    $before.listMatches | Should -Be 1
+                    $before.detailStatus | Should -Be 200
+                    $after.listMatches | Should -Be 0
+                    $after.detailStatus | Should -Be 404
+                    $after.cause | Should -BeExactly 'Unknown'
+                    $after.qualificationReference | Should -BeExactly $proof.Reference
+                    Should -Invoke Invoke-WebRequest -Times 4 -Exactly -ParameterFilter { $Uri.Query -like '*%24skiptoken=*' }
+                    Should -Invoke Invoke-WebRequest -Times 2 -Exactly -ParameterFilter { $Uri.Query -eq '?%24skip=2' }
+                    (Get-Content $positivePath,$postPath -Raw) -join '' |
+                        Should -Not -Match 'synthetic|token|signature|clientState|notificationUrl|/runs/|skip=|definition'
+                }
+            }
+        }
     }
 }

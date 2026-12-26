@@ -2,8 +2,11 @@
 
 Contributor checks should be run from a clean checkout and must not use device-code authentication or tenant writes.
 
-Registered validation requires PowerShell 7.6+, Pester 6.2.0, and an explicit
-local Bicep executable so an offline run never installs a compiler implicitly:
+Registered validation requires PowerShell 7.6+, Pester 6.2.0, Python 3.11+
+on PATH, and an explicit path to a local Bicep executable. The shutdown
+tests use `python3` on Linux and macOS or `python` on Windows to evaluate
+the lifecycle workflow with synthetic inputs. The offline validation command
+does not install a compiler.
 
 ```powershell
 Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser -Force

@@ -14,7 +14,7 @@ The generic lifecycle evaluator and its seven stages are a separate component. T
 
 ## Health #17 successor profile 2.0.0
 
-The original local v1 profile, its workflow inputs and the vendored qualification profile remain the exact historical pins for M1, M20 and M21. The deployed lifecycle now loads `infra/lifecycle-workflow-definition.v2.json`. The explicitly selected local successor pins this file and the unchanged receiver to the source commit and SHA-256 values in `validation/profiles/health-logic-fixture.v2.json`. The adapter checks the current file hashes, the pinned Git blobs and ancestry. It refuses version, source or budget drift. Default exports and the admission plans still select their historical versions.
+The original local v1 profile, its workflow inputs and the vendored qualification profile remain the exact historical pins for M1, M20 and M21. Deployment now loads `infra/lifecycle-workflow-definition.v3.json`. The explicitly selected local successor still pins the historical `infra/lifecycle-workflow-definition.v2.json` and the unchanged receiver to the source commit and SHA-256 values in `validation/profiles/health-logic-fixture.v2.json`. The adapter checks the current file hashes, the pinned Git blobs and ancestry. It refuses version, source or budget drift. Default exports and the admission plans still select their historical versions.
 
 Choose the successor for a local, provider-free export:
 
@@ -25,3 +25,10 @@ Choose the successor for a local, provider-free export:
 The two receiver cases retain 14 and 9 conservative action activations. The create case exercises exactly three stub requests in order: list, create and exact-ID readback. Its successful branch has seven top-level actions, six create-branch actions and three one-action stub replies, for 16 activations. The late readback mismatch can add one termination action, giving a conservative maximum of 17. The successor total is therefore 40 potential action activations and six inclusive triggers (three outer, three nested, zero configured retries). The existing limits remain 40 actions and 20 triggers. The tests recompute this budget from the exported actions and stub definition.
 
 The create fixture uses a fixed requested expiration and an exact synthetic readback. It verifies the expected callback, resource, change type, clientState and expiration in the generated branch and contains no URL value or credentials. Maintained renewal behavior is covered separately by workflow tests. The successor export grants no execution authority and does not change the vendored qualification evaluator or any native admission profile.
+
+## Deployed v3 offline checks
+
+Run `python3 -B tests/test_lifecycle_receipts.py` with Python 3.11+ and Bicep
+0.46.1 on PATH. This compares the generated ARM definition with the source
+and exercises ownership and receipt expressions on synthetic data. It does
+not run a Logic Apps scheduler or qualify a live deployment.

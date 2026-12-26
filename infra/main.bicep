@@ -17,7 +17,7 @@ var tags = {
 }
 var teamsConnectionName = 'teams-${resourceToken}'
 var workflowDefinition = json(loadTextContent('workflow-definition.json'))
-var lifecycleWorkflowDefinition = json(loadTextContent('lifecycle-workflow-definition.v2.json'))
+var lifecycleWorkflowDefinition = json(loadTextContent('lifecycle-workflow-definition.v3.json'))
 var managedApiId = subscriptionResourceId('Microsoft.Web/locations/managedApis', location, 'teams')
 var lifecycleWorkflowName = 'la-graph-subscription-management'
 
@@ -71,6 +71,17 @@ resource logicApp 'Microsoft.Logic/workflows@2019-05-01' = {
   }
 }
 
+module lifecycleIdentity './lifecycle-identity.bicep' = {
+  // Finish receiver provisioning before interrupting the lifecycle schedule.
+  dependsOn: [logicApp]
+  name: 'health-identity-${uniqueString(deployment().name, resourceGroup().id)}'
+  params: {
+    workflowName: lifecycleWorkflowName
+    location: location
+    tags: tags
+  }
+}
+
 resource lifecycleWorkflow 'Microsoft.Logic/workflows@2019-05-01' = {
   name: lifecycleWorkflowName
   location: location
@@ -82,6 +93,15 @@ resource lifecycleWorkflow 'Microsoft.Logic/workflows@2019-05-01' = {
     state: 'Enabled'
     definition: lifecycleWorkflowDefinition
     parameters: {
+      LifecyclePrincipalId: {
+        value: lifecycleIdentity.outputs.principalId
+      }
+      LifecycleTenantId: {
+        value: lifecycleIdentity.outputs.tenantId
+      }
+      LifecycleResourceId: {
+        value: resourceId('Microsoft.Logic/workflows', lifecycleWorkflowName)
+      }
       NotificationUrl: {
         value: listCallbackUrl(resourceId('Microsoft.Logic/workflows/triggers', logicApp.name, 'When_a_HTTP_request_is_received'), '2016-06-01').value
       }

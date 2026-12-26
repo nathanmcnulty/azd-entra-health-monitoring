@@ -3,10 +3,10 @@ BeforeAll {
     $bicep = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/main.bicep') -Raw
     $parameters = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/main.parameters.json') -Raw | ConvertFrom-Json
     $receiver = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/workflow-definition.json') -Raw | ConvertFrom-Json -Depth 100
-    $lifecycle = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/lifecycle-workflow-definition.v2.json') -Raw | ConvertFrom-Json -Depth 100
+    $lifecycle = Get-Content -LiteralPath (Join-Path $repoRoot 'infra/lifecycle-workflow-definition.v3.json') -Raw | ConvertFrom-Json -Depth 100
 
     function Get-MockedLifecycleDecision {
-        param($List, $Detail, [string]$Callback, [string]$ClientState)
+        param($List, $Detail, [string]$Callback, [string]$ClientState, [string]$PrincipalId)
         if ($List.'@odata.nextLink') { return 'Reject' }
         $matches = @($List.value | Where-Object {
             $_.changeType -eq 'created' -and
@@ -19,7 +19,7 @@ BeforeAll {
         if ($null -eq $Detail -or $Detail.id -ne $listed.id -or
             $Detail.notificationUrl -ne $Callback -or $Detail.changeType -ne 'created' -or
             $Detail.resource -notin @('/reports/healthmonitoring/alerts', 'reports/healthmonitoring/alerts') -or
-            $Detail.clientState -cne $ClientState) { return 'Reject' }
+            ([string]::IsNullOrEmpty($PrincipalId) -or $Detail.creatorId -ine $PrincipalId) -or $Detail.clientState -cne $ClientState) { return 'Reject' }
         return 'Renew'
     }
 
@@ -110,7 +110,7 @@ Describe 'Graph notification clientState workflow' {
         $detailActions.Get_subscription_by_id.inputs.method | Should -Be 'GET'
         $detailActions.Get_subscription_by_id.inputs.uri | Should -Be "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(outputs('Get_matching_subscription')?['id'])}"
         $detailActions.Verify_subscription_ownership.runAfter.Get_subscription_by_id | Should -Contain 'Succeeded'
-        foreach ($field in @('id', 'notificationUrl', 'changeType', 'resource', 'clientState')) {
+        foreach ($field in @('id', 'creatorId', 'notificationUrl', 'changeType', 'resource', 'clientState')) {
             $detailActions.Verify_subscription_ownership.inputs | Should -Match "\['$field'\]"
         }
         $detailActions.Verify_subscription_ownership.inputs | Should -Match "parameters\('GraphSubscriptionClientState'\)"
@@ -121,6 +121,7 @@ Describe 'Graph notification clientState workflow' {
     It 'renews a callback-bound subscription when list hides clientState but detail matches' {
         $callback = 'https://example.invalid/signed-callback'
         $state = 'SyntheticStateOnly'
+        $owner = '11111111-1111-4111-8111-111111111111'
         $item = [pscustomobject]@{
             id = '6f0a16f8-36e5-4008-a1e2-37a406bd5c6e'
             resource = '/reports/healthmonitoring/alerts'
@@ -131,22 +132,22 @@ Describe 'Graph notification clientState workflow' {
         $list = [pscustomobject]@{ value = @($item) }
         $detail = [pscustomobject]@{
             id = $item.id; resource = $item.resource; changeType = $item.changeType
-            notificationUrl = $callback; clientState = $state
+            notificationUrl = $callback; clientState = $state; creatorId = $owner
         }
-        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state | Should -Be 'Renew'
+        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state -PrincipalId $owner | Should -Be 'Renew'
         $detail.clientState = 'DifferentState'
-        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state | Should -Be 'Reject'
+        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state -PrincipalId $owner | Should -Be 'Reject'
         $detail.clientState = $state
         $detail.notificationUrl = 'https://example.invalid/other'
-        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state | Should -Be 'Reject'
+        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state -PrincipalId $owner | Should -Be 'Reject'
         $detail.notificationUrl = $callback
         $list | Add-Member -NotePropertyName '@odata.nextLink' -NotePropertyValue 'https://graph.microsoft.com/beta/subscriptions?skiptoken=more'
-        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state | Should -Be 'Reject'
+        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state -PrincipalId $owner | Should -Be 'Reject'
         $list.'@odata.nextLink' = $null
         $list.value = @($item, $item)
-        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state | Should -Be 'Reject'
+        Get-MockedLifecycleDecision -List $list -Detail $detail -Callback $callback -ClientState $state -PrincipalId $owner | Should -Be 'Reject'
         $list.value = @()
-        Get-MockedLifecycleDecision -List $list -Detail $null -Callback $callback -ClientState $state | Should -Be 'Create'
+        Get-MockedLifecycleDecision -List $list -Detail $null -Callback $callback -ClientState $state -PrincipalId $owner | Should -Be 'Create'
     }
 
     It 'serializes lifecycle runs and never retries a Graph create or renewal' {
@@ -172,11 +173,11 @@ Describe 'Graph notification clientState workflow' {
     It 'requires a create acknowledgment and independently reads back both exact writes' {
         $create = $lifecycle.actions.Check_existing_subscription.actions
         $renew = $lifecycle.actions.Check_existing_subscription.else.actions.Check_expiring_soon.actions
-        $create.Check_create_reply.runAfter.Create_subscription | Should -Be @('Succeeded')
-        $create.Check_create_reply.inputs | Should -Match "'statusCode'\], 201"
-        $create.Check_create_reply.inputs | Should -Match "body\('Create_subscription'\)\?\['id'\]"
-        $create.Create_reply_is_bound_to_an_id.else.actions.Stop_on_unconfirmed_create_reply.type | Should -BeExactly 'Terminate'
-        $create.Read_created_subscription.runAfter.Create_reply_is_bound_to_an_id | Should -Be @('Succeeded')
+        $create.Validate_created_id.runAfter.Create_subscription | Should -Be @('Succeeded')
+        $create.Validate_created_id.inputs.content.statusCode | Should -BeExactly "@outputs('Create_subscription')?['statusCode']"
+        $create.Validate_created_id.inputs.schema.properties.statusCode.enum | Should -Be @(201)
+        $create.Validate_created_id.inputs.content.id | Should -BeExactly "@body('Create_subscription')?['id']"
+        $create.Read_created_subscription.runAfter.Validate_created_id | Should -Be @('Succeeded')
         $renew.Read_renewed_subscription.runAfter.Renew_subscription | Should -Be @('Succeeded')
         $create.Read_created_subscription.inputs.uri | Should -Be "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(body('Create_subscription')?['id'])}"
         $renew.Read_renewed_subscription.inputs.uri | Should -Be "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(outputs('Get_matching_subscription')?['id'])}"
@@ -187,7 +188,7 @@ Describe 'Graph notification clientState workflow' {
             $branch.$read.inputs.method | Should -BeExactly 'GET'
             $branch.$verify.inputs | Should -Match "'statusCode'\], 200"
             $branch.$verify.runAfter.$read | Should -Be @('Succeeded')
-            foreach ($field in @('id','resource','changeType','notificationUrl','clientState','expirationDateTime')) {
+            foreach ($field in @('id','creatorId','resource','changeType','notificationUrl','clientState','expirationDateTime')) {
                 $branch.$verify.inputs | Should -Match "\['$field'\]"
             }
             $branch.$verify.inputs | Should -Match "ticks\(outputs\('Compose_requested_expiration'\)\)"
@@ -219,7 +220,7 @@ Describe 'Graph notification clientState workflow' {
     }
 
     It 'rejects duplicate workflow JSON properties and preserves the validation dependency' {
-        foreach ($file in @('infra/workflow-definition.json', 'infra/lifecycle-workflow-definition.v2.json')) {
+        foreach ($file in @('infra/workflow-definition.json', 'infra/lifecycle-workflow-definition.v3.json')) {
             $document = [System.Text.Json.JsonDocument]::Parse((Get-Content -LiteralPath (Join-Path $repoRoot $file) -Raw))
             try { Assert-UniqueJsonProperties -Element $document.RootElement -Path $file }
             finally { $document.Dispose() }

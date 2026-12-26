@@ -1,0 +1,798 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "NotificationUrl": {
+      "type": "securestring"
+    },
+    "GraphSubscriptionClientState": {
+      "type": "securestring"
+    },
+    "LifecyclePrincipalId": {
+      "type": "string"
+    },
+    "LifecycleTenantId": {
+      "type": "string"
+    },
+    "LifecycleResourceId": {
+      "type": "string"
+    }
+  },
+  "triggers": {
+    "Recurrence": {
+      "type": "Recurrence",
+      "runtimeConfiguration": {
+        "concurrency": {
+          "runs": 1
+        }
+      },
+      "recurrence": {
+        "frequency": "Day",
+        "interval": 1,
+        "timeZone": "UTC"
+      }
+    }
+  },
+  "actions": {
+    "Lifecycle_context": {
+      "type": "ParseJson",
+      "runAfter": {},
+      "inputs": {
+        "content": {
+          "tenantId": "@parameters('LifecycleTenantId')",
+          "workflowResourceId": "@parameters('LifecycleResourceId')",
+          "principalId": "@parameters('LifecyclePrincipalId')",
+          "workflowId": "@workflow().id",
+          "runId": "@workflow().run.id"
+        },
+        "schema": {
+          "type": "object",
+          "required": [
+            "tenantId",
+            "workflowResourceId",
+            "principalId",
+            "workflowId",
+            "runId"
+          ],
+          "properties": {
+            "tenantId": {
+              "type": "string",
+              "minLength": 36,
+              "maxLength": 36,
+              "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$",
+              "not": {
+                "enum": [
+                  "00000000-0000-0000-0000-000000000000"
+                ]
+              }
+            },
+            "workflowResourceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "principalId": {
+              "type": "string",
+              "minLength": 36,
+              "maxLength": 36,
+              "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$",
+              "not": {
+                "enum": [
+                  "00000000-0000-0000-0000-000000000000"
+                ]
+              }
+            },
+            "workflowId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "List_subscriptions": {
+      "type": "Http",
+      "runtimeConfiguration": {
+        "secureData": {
+          "properties": [
+            "inputs",
+            "outputs"
+          ]
+        }
+      },
+      "runAfter": {
+        "Lifecycle_context": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "method": "GET",
+        "uri": "https://graph.microsoft.com/beta/subscriptions",
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "https://graph.microsoft.com"
+        }
+      }
+    },
+    "Filter_callback_subscriptions": {
+      "type": "Query",
+      "runtimeConfiguration": {
+        "secureData": {
+          "properties": [
+            "inputs",
+            "outputs"
+          ]
+        }
+      },
+      "runAfter": {
+        "List_subscriptions": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "from": "@body('List_subscriptions')?['value']",
+        "where": "@and(equals(item()?['changeType'], 'created'), or(equals(item()?['resource'], '/reports/healthmonitoring/alerts'), equals(item()?['resource'], 'reports/healthmonitoring/alerts')), equals(item()?['notificationUrl'], parameters('NotificationUrl')))"
+      }
+    },
+    "Listing_is_ambiguous": {
+      "type": "Compose",
+      "runtimeConfiguration": {
+        "secureData": {
+          "properties": [
+            "inputs"
+          ]
+        }
+      },
+      "runAfter": {
+        "Filter_callback_subscriptions": [
+          "Succeeded"
+        ]
+      },
+      "inputs": "@or(not(empty(body('List_subscriptions')?['@odata.nextLink'])), greater(length(body('Filter_callback_subscriptions')), 1))"
+    },
+    "Assert_subscription_ownership": {
+      "type": "If",
+      "runAfter": {
+        "Listing_is_ambiguous": [
+          "Succeeded"
+        ]
+      },
+      "expression": "@equals(outputs('Listing_is_ambiguous'), true)",
+      "actions": {
+        "Stop_on_incomplete_or_mismatched_subscription": {
+          "type": "Terminate",
+          "inputs": {
+            "runStatus": "Failed",
+            "runError": {
+              "code": "GraphSubscriptionOwnershipUnclear",
+              "message": "The Graph subscription listing is incomplete or has multiple matches for this callback. Reconcile the exact subscription before renewing or creating one."
+            }
+          }
+        }
+      },
+      "else": {
+        "actions": {}
+      }
+    },
+    "Compose_requested_expiration": {
+      "type": "Compose",
+      "runAfter": {
+        "Assert_subscription_ownership": [
+          "Succeeded"
+        ]
+      },
+      "inputs": "@formatDateTime(addMinutes(utcNow(), 42300), 'yyyy-MM-ddTHH:mm:ssZ')"
+    },
+    "Has_callback_subscription": {
+      "type": "Compose",
+      "runtimeConfiguration": {
+        "secureData": {
+          "properties": [
+            "inputs"
+          ]
+        }
+      },
+      "runAfter": {
+        "Compose_requested_expiration": [
+          "Succeeded"
+        ]
+      },
+      "inputs": "@greater(length(body('Filter_callback_subscriptions')), 0)"
+    },
+    "Check_existing_subscription": {
+      "type": "If",
+      "runAfter": {
+        "Has_callback_subscription": [
+          "Succeeded"
+        ]
+      },
+      "expression": {
+        "equals": [
+          "@outputs('Has_callback_subscription')",
+          false
+        ]
+      },
+      "actions": {
+        "Create_subscription": {
+          "type": "Http",
+          "operationOptions": "DisableAsyncPattern",
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs",
+                "outputs"
+              ]
+            }
+          },
+          "runAfter": {},
+          "inputs": {
+            "method": "POST",
+            "retryPolicy": {
+              "type": "none"
+            },
+            "uri": "https://graph.microsoft.com/beta/subscriptions",
+            "body": {
+              "changeType": "created",
+              "notificationUrl": "@parameters('NotificationUrl')",
+              "resource": "/reports/healthmonitoring/alerts",
+              "expirationDateTime": "@outputs('Compose_requested_expiration')",
+              "clientState": "@parameters('GraphSubscriptionClientState')",
+              "latestSupportedTlsVersion": "v1_2"
+            },
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://graph.microsoft.com"
+            }
+          }
+        },
+        "Validate_created_id": {
+          "type": "ParseJson",
+          "runAfter": {
+            "Create_subscription": [
+              "Succeeded"
+            ]
+          },
+          "inputs": {
+            "content": {
+              "id": "@body('Create_subscription')?['id']",
+              "statusCode": "@outputs('Create_subscription')?['statusCode']"
+            },
+            "schema": {
+              "type": "object",
+              "required": [
+                "id",
+                "statusCode"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 36,
+                  "maxLength": 36,
+                  "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$",
+                  "not": {
+                    "enum": [
+                      "00000000-0000-0000-0000-000000000000"
+                    ]
+                  }
+                },
+                "statusCode": {
+                  "type": "integer",
+                  "enum": [
+                    201
+                  ]
+                }
+              }
+            }
+          },
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs"
+              ]
+            }
+          }
+        },
+        "Read_created_subscription": {
+          "type": "Http",
+          "runAfter": {
+            "Validate_created_id": [
+              "Succeeded"
+            ]
+          },
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs",
+                "outputs"
+              ]
+            }
+          },
+          "inputs": {
+            "method": "GET",
+            "uri": "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(body('Create_subscription')?['id'])}",
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://graph.microsoft.com"
+            }
+          }
+        },
+        "Verify_created_subscription": {
+          "type": "Compose",
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs"
+              ]
+            }
+          },
+          "runAfter": {
+            "Read_created_subscription": [
+              "Succeeded"
+            ]
+          },
+          "inputs": "@and(equals(toLower(coalesce(body('Read_created_subscription')?['creatorId'], '')), toLower(parameters('LifecyclePrincipalId'))), or(endsWith(coalesce(body('Read_created_subscription')?['expirationDateTime'], ''), 'Z'), endsWith(coalesce(body('Read_created_subscription')?['expirationDateTime'], ''), '+00:00')), equals(outputs('Read_created_subscription')?['statusCode'], 200), equals(body('Read_created_subscription')?['id'], body('Create_subscription')?['id']), equals(body('Read_created_subscription')?['notificationUrl'], parameters('NotificationUrl')), equals(body('Read_created_subscription')?['changeType'], 'created'), or(equals(body('Read_created_subscription')?['resource'], '/reports/healthmonitoring/alerts'), equals(body('Read_created_subscription')?['resource'], 'reports/healthmonitoring/alerts')), equals(body('Read_created_subscription')?['clientState'], parameters('GraphSubscriptionClientState')), equals(ticks(coalesce(body('Read_created_subscription')?['expirationDateTime'], '1900-01-01T00:00:00Z')), ticks(outputs('Compose_requested_expiration'))))"
+        },
+        "Project_create": {
+          "type": "Compose",
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs"
+              ]
+            }
+          },
+          "runAfter": {
+            "Verify_created_subscription": [
+              "Succeeded",
+              "Failed",
+              "TimedOut",
+              "Skipped"
+            ]
+          },
+          "inputs": {
+            "stage": "create",
+            "operation": "@if(equals(actions('Validate_created_id')?['status'], 'Succeeded'), 'acknowledged', 'unknown')",
+            "readback": "@if(and(equals(actions('Verify_created_subscription')?['status'], 'Succeeded'), equals(actions('Verify_created_subscription')?['outputs'], true)), 'verified', 'unresolved')",
+            "graphSubscriptionId": "@if(equals(actions('Validate_created_id')?['status'], 'Succeeded'), actions('Validate_created_id')?['outputs']?['body']?['id'], null)",
+            "creatorId": "@if(and(equals(actions('Verify_created_subscription')?['status'], 'Succeeded'), equals(actions('Verify_created_subscription')?['outputs'], true)), actions('Read_created_subscription')?['outputs']?['body']?['creatorId'], null)",
+            "previousExpirationUtc": null,
+            "requestedExpirationUtc": "@outputs('Compose_requested_expiration')",
+            "observedExpirationUtc": "@if(and(equals(actions('Verify_created_subscription')?['status'], 'Succeeded'), equals(actions('Verify_created_subscription')?['outputs'], true)), formatDateTime(if(and(equals(actions('Verify_created_subscription')?['status'], 'Succeeded'), equals(actions('Verify_created_subscription')?['outputs'], true)), actions('Read_created_subscription')?['outputs']?['body']?['expirationDateTime'], '1900-01-01T00:00:00Z'), 'yyyy-MM-ddTHH:mm:ss.fffffffZ'), null)",
+            "readCompletedUtc": "@actions('Read_created_subscription')?['endTime']",
+            "recordedUtc": "@utcNow()"
+          }
+        },
+        "Record_create": {
+          "type": "Compose",
+          "runAfter": {
+            "Project_create": [
+              "Succeeded"
+            ]
+          },
+          "inputs": "@union(body('Lifecycle_context'), outputs('Project_create'))"
+        },
+        "Stop_on_created_readback_mismatch": {
+          "type": "If",
+          "runAfter": {
+            "Record_create": [
+              "Succeeded"
+            ]
+          },
+          "expression": "@not(and(equals(actions('Verify_created_subscription')?['status'], 'Succeeded'), equals(actions('Verify_created_subscription')?['outputs'], true)))",
+          "actions": {
+            "Fail_on_created_readback_mismatch": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "GraphSubscriptionWriteReadbackMismatch",
+                  "message": "Exact Graph detail, creator or expiration could not be verified. Reconcile ownership and write status before any further write."
+                }
+              }
+            }
+          },
+          "else": {
+            "actions": {}
+          }
+        }
+      },
+      "else": {
+        "actions": {
+          "Get_matching_subscription": {
+            "type": "Compose",
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            },
+            "runAfter": {},
+            "inputs": "@first(body('Filter_callback_subscriptions'))"
+          },
+          "Validate_existing_id": {
+            "type": "ParseJson",
+            "runAfter": {
+              "Get_matching_subscription": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "content": {
+                "id": "@outputs('Get_matching_subscription')?['id']"
+              },
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 36,
+                    "maxLength": 36,
+                    "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$",
+                    "not": {
+                      "enum": [
+                        "00000000-0000-0000-0000-000000000000"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            }
+          },
+          "Get_subscription_by_id": {
+            "type": "Http",
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs",
+                  "outputs"
+                ]
+              }
+            },
+            "runAfter": {
+              "Validate_existing_id": [
+                "Succeeded"
+              ]
+            },
+            "inputs": {
+              "method": "GET",
+              "uri": "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(outputs('Get_matching_subscription')?['id'])}",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              }
+            }
+          },
+          "Verify_subscription_ownership": {
+            "type": "Compose",
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            },
+            "runAfter": {
+              "Get_subscription_by_id": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@and(equals(toLower(coalesce(body('Get_subscription_by_id')?['creatorId'], '')), toLower(parameters('LifecyclePrincipalId'))), or(endsWith(coalesce(body('Get_subscription_by_id')?['expirationDateTime'], ''), 'Z'), endsWith(coalesce(body('Get_subscription_by_id')?['expirationDateTime'], ''), '+00:00')), equals(outputs('Get_subscription_by_id')?['statusCode'], 200), greater(ticks(body('Get_subscription_by_id')?['expirationDateTime']), 0), equals(body('Get_subscription_by_id')?['id'], outputs('Get_matching_subscription')?['id']), equals(body('Get_subscription_by_id')?['notificationUrl'], parameters('NotificationUrl')), equals(body('Get_subscription_by_id')?['changeType'], 'created'), or(equals(body('Get_subscription_by_id')?['resource'], '/reports/healthmonitoring/alerts'), equals(body('Get_subscription_by_id')?['resource'], 'reports/healthmonitoring/alerts')), equals(body('Get_subscription_by_id')?['clientState'], parameters('GraphSubscriptionClientState')))"
+          },
+          "Project_inspect": {
+            "type": "Compose",
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs"
+                ]
+              }
+            },
+            "runAfter": {
+              "Verify_subscription_ownership": [
+                "Succeeded",
+                "Failed",
+                "TimedOut",
+                "Skipped"
+              ]
+            },
+            "inputs": {
+              "stage": "inspect",
+              "operation": "notAttempted",
+              "readback": "@if(and(equals(actions('Verify_subscription_ownership')?['status'], 'Succeeded'), equals(actions('Verify_subscription_ownership')?['outputs'], true)), 'verified', 'unresolved')",
+              "graphSubscriptionId": "@if(equals(actions('Validate_existing_id')?['status'], 'Succeeded'), actions('Validate_existing_id')?['outputs']?['body']?['id'], null)",
+              "creatorId": "@if(and(equals(actions('Verify_subscription_ownership')?['status'], 'Succeeded'), equals(actions('Verify_subscription_ownership')?['outputs'], true)), actions('Get_subscription_by_id')?['outputs']?['body']?['creatorId'], null)",
+              "previousExpirationUtc": null,
+              "requestedExpirationUtc": null,
+              "observedExpirationUtc": "@if(and(equals(actions('Verify_subscription_ownership')?['status'], 'Succeeded'), equals(actions('Verify_subscription_ownership')?['outputs'], true)), formatDateTime(if(and(equals(actions('Verify_subscription_ownership')?['status'], 'Succeeded'), equals(actions('Verify_subscription_ownership')?['outputs'], true)), actions('Get_subscription_by_id')?['outputs']?['body']?['expirationDateTime'], '1900-01-01T00:00:00Z'), 'yyyy-MM-ddTHH:mm:ss.fffffffZ'), null)",
+              "readCompletedUtc": "@actions('Get_subscription_by_id')?['endTime']",
+              "recordedUtc": "@utcNow()"
+            }
+          },
+          "Record_inspect": {
+            "type": "Compose",
+            "runAfter": {
+              "Project_inspect": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@union(body('Lifecycle_context'), outputs('Project_inspect'))"
+          },
+          "Stop_on_subscription_mismatch": {
+            "type": "If",
+            "runAfter": {
+              "Record_inspect": [
+                "Succeeded"
+              ]
+            },
+            "expression": "@not(and(equals(actions('Verify_subscription_ownership')?['status'], 'Succeeded'), equals(actions('Verify_subscription_ownership')?['outputs'], true)))",
+            "actions": {
+              "Fail_on_subscription_mismatch": {
+                "type": "Terminate",
+                "inputs": {
+                  "runStatus": "Failed",
+                  "runError": {
+                    "code": "GraphSubscriptionOwnershipMismatch",
+                    "message": "Exact Graph detail, creator or expiration could not be verified. Reconcile ownership and write status before any further write."
+                  }
+                }
+              }
+            },
+            "else": {
+              "actions": {}
+            }
+          },
+          "Compose_expiration": {
+            "type": "Compose",
+            "runAfter": {
+              "Stop_on_subscription_mismatch": [
+                "Succeeded"
+              ]
+            },
+            "inputs": "@outputs('Record_inspect')?['observedExpirationUtc']"
+          },
+          "Check_expiring_soon": {
+            "type": "If",
+            "runAfter": {
+              "Compose_expiration": [
+                "Succeeded"
+              ]
+            },
+            "expression": {
+              "lessOrEquals": [
+                "@ticks(outputs('Compose_expiration'))",
+                "@ticks(addDays(utcNow(), 10))"
+              ]
+            },
+            "actions": {
+              "Renew_subscription": {
+                "type": "Http",
+                "operationOptions": "DisableAsyncPattern",
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": [
+                      "inputs",
+                      "outputs"
+                    ]
+                  }
+                },
+                "runAfter": {},
+                "inputs": {
+                  "method": "PATCH",
+                  "retryPolicy": {
+                    "type": "none"
+                  },
+                  "uri": "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(outputs('Get_matching_subscription')?['id'])}",
+                  "body": {
+                    "expirationDateTime": "@outputs('Compose_requested_expiration')"
+                  },
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://graph.microsoft.com"
+                  }
+                }
+              },
+              "Read_renewed_subscription": {
+                "type": "Http",
+                "runAfter": {
+                  "Renew_subscription": [
+                    "Succeeded"
+                  ]
+                },
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": [
+                      "inputs",
+                      "outputs"
+                    ]
+                  }
+                },
+                "inputs": {
+                  "method": "GET",
+                  "uri": "https://graph.microsoft.com/beta/subscriptions/@{uriComponent(outputs('Get_matching_subscription')?['id'])}",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://graph.microsoft.com"
+                  }
+                }
+              },
+              "Verify_renewed_subscription": {
+                "type": "Compose",
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": [
+                      "inputs"
+                    ]
+                  }
+                },
+                "runAfter": {
+                  "Read_renewed_subscription": [
+                    "Succeeded"
+                  ]
+                },
+                "inputs": "@and(equals(toLower(coalesce(body('Read_renewed_subscription')?['creatorId'], '')), toLower(parameters('LifecyclePrincipalId'))), or(endsWith(coalesce(body('Read_renewed_subscription')?['expirationDateTime'], ''), 'Z'), endsWith(coalesce(body('Read_renewed_subscription')?['expirationDateTime'], ''), '+00:00')), equals(outputs('Renew_subscription')?['statusCode'], 200), equals(outputs('Read_renewed_subscription')?['statusCode'], 200), equals(body('Read_renewed_subscription')?['id'], outputs('Get_matching_subscription')?['id']), equals(body('Read_renewed_subscription')?['notificationUrl'], parameters('NotificationUrl')), equals(body('Read_renewed_subscription')?['changeType'], 'created'), or(equals(body('Read_renewed_subscription')?['resource'], '/reports/healthmonitoring/alerts'), equals(body('Read_renewed_subscription')?['resource'], 'reports/healthmonitoring/alerts')), equals(body('Read_renewed_subscription')?['clientState'], parameters('GraphSubscriptionClientState')), equals(ticks(coalesce(body('Read_renewed_subscription')?['expirationDateTime'], '1900-01-01T00:00:00Z')), ticks(outputs('Compose_requested_expiration'))))"
+              },
+              "Project_renew": {
+                "type": "Compose",
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": [
+                      "inputs"
+                    ]
+                  }
+                },
+                "runAfter": {
+                  "Verify_renewed_subscription": [
+                    "Succeeded",
+                    "Failed",
+                    "TimedOut",
+                    "Skipped"
+                  ]
+                },
+                "inputs": {
+                  "stage": "renew",
+                  "operation": "@if(and(equals(actions('Renew_subscription')?['status'], 'Succeeded'), equals(actions('Renew_subscription')?['outputs']?['statusCode'], 200)), 'acknowledged', 'unknown')",
+                  "readback": "@if(and(equals(actions('Verify_renewed_subscription')?['status'], 'Succeeded'), equals(actions('Verify_renewed_subscription')?['outputs'], true)), 'verified', 'unresolved')",
+                  "graphSubscriptionId": "@if(equals(actions('Validate_existing_id')?['status'], 'Succeeded'), actions('Validate_existing_id')?['outputs']?['body']?['id'], null)",
+                  "creatorId": "@if(and(equals(actions('Verify_renewed_subscription')?['status'], 'Succeeded'), equals(actions('Verify_renewed_subscription')?['outputs'], true)), actions('Read_renewed_subscription')?['outputs']?['body']?['creatorId'], null)",
+                  "previousExpirationUtc": "@outputs('Compose_expiration')",
+                  "requestedExpirationUtc": "@outputs('Compose_requested_expiration')",
+                  "observedExpirationUtc": "@if(and(equals(actions('Verify_renewed_subscription')?['status'], 'Succeeded'), equals(actions('Verify_renewed_subscription')?['outputs'], true)), formatDateTime(if(and(equals(actions('Verify_renewed_subscription')?['status'], 'Succeeded'), equals(actions('Verify_renewed_subscription')?['outputs'], true)), actions('Read_renewed_subscription')?['outputs']?['body']?['expirationDateTime'], '1900-01-01T00:00:00Z'), 'yyyy-MM-ddTHH:mm:ss.fffffffZ'), null)",
+                  "readCompletedUtc": "@actions('Read_renewed_subscription')?['endTime']",
+                  "recordedUtc": "@utcNow()"
+                }
+              },
+              "Record_renew": {
+                "type": "Compose",
+                "runAfter": {
+                  "Project_renew": [
+                    "Succeeded"
+                  ]
+                },
+                "inputs": "@union(body('Lifecycle_context'), outputs('Project_renew'))"
+              },
+              "Stop_on_renewed_readback_mismatch": {
+                "type": "If",
+                "runAfter": {
+                  "Record_renew": [
+                    "Succeeded"
+                  ],
+                  "Check_warning_window": [
+                    "Skipped"
+                  ]
+                },
+                "expression": "@not(and(equals(actions('Verify_renewed_subscription')?['status'], 'Succeeded'), equals(actions('Verify_renewed_subscription')?['outputs'], true)))",
+                "actions": {
+                  "Fail_on_renewed_readback_mismatch": {
+                    "type": "Terminate",
+                    "inputs": {
+                      "runStatus": "Failed",
+                      "runError": {
+                        "code": "GraphSubscriptionWriteReadbackMismatch",
+                        "message": "Exact Graph detail, creator or expiration could not be verified. Reconcile ownership and write status before any further write."
+                      }
+                    }
+                  }
+                },
+                "else": {
+                  "actions": {}
+                }
+              },
+              "Check_warning_window": {
+                "type": "If",
+                "runAfter": {
+                  "Renew_subscription": [
+                    "Failed",
+                    "TimedOut"
+                  ]
+                },
+                "expression": {
+                  "lessOrEquals": [
+                    "@ticks(outputs('Compose_expiration'))",
+                    "@ticks(addDays(utcNow(), 7))"
+                  ]
+                },
+                "actions": {
+                  "Relay_lifecycle_warning": {
+                    "type": "Http",
+                    "runtimeConfiguration": {
+                      "secureData": {
+                        "properties": [
+                          "inputs",
+                          "outputs"
+                        ]
+                      }
+                    },
+                    "runAfter": {},
+                    "inputs": {
+                      "method": "POST",
+                      "retryPolicy": {
+                        "type": "none"
+                      },
+                      "uri": "@parameters('NotificationUrl')",
+                      "body": {
+                        "internalMessage": {
+                          "clientState": "@parameters('GraphSubscriptionClientState')",
+                          "messageBody": "@concat('<p class=\"editor-paragraph\"><strong>Microsoft Entra Health subscription renewal failed</strong></p><p class=\"editor-paragraph\">Subscription ', outputs('Get_matching_subscription')?['id'], ' expires at ', outputs('Compose_expiration'), ' UTC. Reconcile exact Graph state and permissions before another write.</p>')"
+                        }
+                      }
+                    }
+                  }
+                },
+                "else": {
+                  "actions": {}
+                }
+              },
+              "Fail_on_renewal_failure": {
+                "type": "Terminate",
+                "runAfter": {
+                  "Check_warning_window": [
+                    "Succeeded",
+                    "Failed",
+                    "TimedOut"
+                  ],
+                  "Record_renew": [
+                    "Succeeded",
+                    "Failed",
+                    "TimedOut",
+                    "Skipped"
+                  ]
+                },
+                "inputs": {
+                  "runStatus": "Failed",
+                  "runError": {
+                    "code": "GraphSubscriptionRenewalFailed",
+                    "message": "The owned Graph subscription could not be renewed. Review the failed renewal action; a warning relay does not prove renewal succeeded."
+                  }
+                }
+              }
+            },
+            "else": {
+              "actions": {
+                "Record_not_needed": {
+                  "type": "Compose",
+                  "runAfter": {},
+                  "inputs": "@setProperty(setProperty(outputs('Record_inspect'), 'stage', 'renew'), 'operation', 'notNeeded')"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "outputs": {}
+}

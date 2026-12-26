@@ -35,14 +35,19 @@ The report keeps four evidence classes independent:
 | Workflow run | Latest ARM run status for the alert and lifecycle workflows | Connector delivery or recipient receipt |
 | Recipient receipt | External confirmation only | A ready connection or successful run never substitutes for confirmation |
 
-Subscription freshness remains `unknown`. In the current definition,
-`Compose_expiration` reads the verified subscription detail before the renewal
-decision. The report retains the existing `requestedExpirationUtc`,
-`requestedExpirationState`, and `requestedExpirationOnly` labels for this
-supporting evidence. Interpret the timestamp as a snapshot from that run. The
-create and PATCH actions request a separate expiration. The validator has no
-authoritative current Graph read and avoids the create action because its
-outputs can contain the signed callback and notification secret. Failed
+Subscription freshness remains `unknown`. When available inline, the
+`Compose_expiration` snapshot from the existing subscription's exact GET is
+reported as `preRenewalExpirationUtc`, `preRenewalExpirationState` and
+`snapshotRemainingHours` with semantics `preRenewalDetailSnapshot`. The time
+classification compares that historical expiry with the validator clock.
+A creation run has no such action. Skipped, inaccessible, link-only and
+malformed results leave the snapshot unavailable. No output links are followed.
+
+`Compose_requested_expiration` computes a candidate before the branch.
+Only a write submits it. Check the separate private stage receipts for the
+observed expiry after creation, renewal or a decision to skip renewal. The
+validator reads neither raw Graph action outputs nor private receipts.
+A current authoritative Graph read is still required. Failed
 workflows are failures. Unknown freshness and unconfirmed receipt are warnings.
 See [notification evidence](notification-evidence.md) for action-level checks.
 

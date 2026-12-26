@@ -83,19 +83,125 @@ Keep the receiver, callback, and exact lifecycle workflow with its system-assign
 
 1. Record the tenant, Azure subscription, environment, workflow resource ID, lifecycle principal object ID, and exact Graph subscription ID. If the subscription ID is unknown, use an authorized complete listing and the [exact-detail ownership checks](#rerun-and-recover). Verify that Graph's `creatorId` matches the lifecycle principal object ID and compare the callback, resource, change type and clientState in memory. Retain IDs only. Reconcile any earlier owner or callback generation separately.
 2. Disable the exact lifecycle workflow and verify **Disabled**. Wait for every existing run to finish before removing a subscription. A disabled Consumption workflow can finish in-progress or pending runs, including a renewal already in flight. Keep the receiver and its callback available through this step. [Microsoft Logic Apps shutdown behavior](https://learn.microsoft.com/en-us/azure/logic-apps/manage-logic-apps-with-azure-portal)
-3. If a separately approved execution path for the subscription's creating identity exists, use it to delete only the verified ID. The deployed owner is a system-assigned managed identity, and the repository has no owner-run delete action. An administrator's cross-application read permission does not grant the managed identity's authority. If deletion is unavailable, keep the workflow disabled and wait for confirmed expiry. After an uncertain delete, reconcile with reads before considering another write. [Microsoft Graph subscription deletion](https://learn.microsoft.com/en-us/graph/api/subscription-delete?view=graph-rest-beta)
-4. Before down, run the read-only verifier with the recorded IDs and the intended azd target. Start from an already authorized Azure CLI context. It needs read access to the selected Azure subscription, lifecycle workflow and runs, and a delegated Microsoft Graph context that already has `Subscription.Read.All` with Global Administrator for cross-application visibility. The underlying Health subscription reads also use `HealthMonitoringAlertConfig.Read.All` or the existing read/write equivalent. The verifier requests no grants or sign-ins. If token context or a provider read cannot establish absence, finish the exact-ID and complete-list checks through an existing authoritative context. An empty list from an unrelated client does not establish absence. [Microsoft Graph subscription-list visibility](https://learn.microsoft.com/en-us/graph/api/subscription-list?view=graph-rest-beta#advanced-scenarios)
+3. Record intentional shutdown and [qualify the inventory reader](#paired-shutdown-evidence) while the owned subscription is still active. A failed deployment can also leave a disabled workflow. Resolve the deployment phase before treating the workflow as intentionally stopped.
+4. For the expiry path, keep the lifecycle workflow disabled and the receiver available. After the recorded expiry, confirm absence under the same qualified Graph observer. Keep provisioning, resubmissions and manual runs paused through reconciliation.
+5. Separately authorized removal remains a distinct path. Only a separately approved execution path for the creating identity may remove the exact verified ID. This repository has no owner-run delete action. Cross-application read access grants no such authority. Retain independent operation evidence and verify absence under the qualified observer. Reconcile an uncertain result through reads before considering any further write. The paired expiry check cannot certify early removal. [Microsoft Graph subscription deletion](https://learn.microsoft.com/en-us/graph/api/subscription-delete?view=graph-rest-beta)
 
-Confirm the inventory client can both see the exact managed identity subscription in the complete listing and read its detail while it is still present. Record the operator and client IDs, tenant, subscription ID and creating principal, without retaining response bodies. This is especially important for a subscription owned by another app. Microsoft's cross-application visibility guidance covers the list endpoint. A successful list or a Global Administrator role alone does not establish effective access to the exact-ID endpoint. Repeat both reads after expiry using the qualified inventory context. Treat a denied request, or a 404 from a context whose visibility has never been established, as inconclusive. [Graph list permissions](https://learn.microsoft.com/en-us/graph/api/subscription-list?view=graph-rest-beta#advanced-scenarios), [Graph exact-ID read permissions](https://learn.microsoft.com/en-us/graph/api/subscription-get?view=graph-rest-beta#permissions)
+### Paired shutdown evidence
 
-The verifier can only use the currently selected Azure CLI client's cached Graph context. Standard Azure CLI first-party authorization should not be assumed to include the shutdown scopes. If an already approved separate client has both read capabilities, perform the complete-list and exact-ID reads in that client and retain a sanitized receipt alongside the Azure quiescence evidence. Never move bearer tokens between clients or add consent to make the verifier pass. If neither path can prove exact absence, keep the workflow disabled and defer `azd down`.
+Use the existing authorized Azure CLI context. The verifier needs ARM reads
+of the selected subscription, workflow and runs. For Graph it checks the
+delegated Global Administrator role, `Subscription.Read.All` and
+`HealthMonitoringAlertConfig.Read.All` or the existing read/write equivalent.
+Token metadata is advisory. The operator object ID and application ID come
+from the actual Graph token (`appid` for v1 or `azp` for v2). ARM provenance
+is recorded independently and the ARM reader can change. No new grant,
+sign-in or token transfer is part of verification. See the Graph
+[list visibility](https://learn.microsoft.com/en-us/graph/api/subscription-list?view=graph-rest-beta#advanced-scenarios)
+and [exact read](https://learn.microsoft.com/en-us/graph/api/subscription-get?view=graph-rest-beta#permissions)
+requirements.
+
+Use a private, access-controlled directory outside the checkout and shared
+logs. Use an existing absolute path without links, with access restricted
+to the operator on Unix (0700) or an equivalent private Windows ACL.
+Maintain a separate trusted change record with a unique shutdown GUID,
+the intended target, the authorized disable, and the verified owner and
+subscription from a private workload receipt or the in-memory checks above.
+The workload receipt alone cannot qualify the inventory reader.
+
+Only set `VerifiedShutdownRecord` after checking that record. In each phase
+use the same recorded values. With PowerShell 7.6 or later, run the first
+observation after disable and drain.
 
 ```powershell
-./scripts/Test-SubscriptionShutdown.ps1 -TenantId $tenantId -SubscriptionId $azureSubscriptionId `
-    -ResourceGroup $resourceGroup -EnvironmentName $environment `
-    -LifecyclePrincipalId $originalLifecyclePrincipalId -GraphSubscriptionId $graphSubscriptionId
+$shutdown = @{
+    TenantId = $tenantId
+    SubscriptionId = $azureSubscriptionId
+    ResourceGroup = $resourceGroup
+    EnvironmentName = $environment
+    LifecyclePrincipalId = $originalLifecyclePrincipalId
+    GraphSubscriptionId = $graphSubscriptionId
+    ShutdownId = $shutdownId
+    EvidenceDirectory = $privateDirectory
+    VerifiedShutdownRecord = $true
+}
+$positive = ./scripts/Test-SubscriptionShutdown.ps1 @shutdown -Qualify
 ```
 
-`OwnerBoundAbsenceObserved` records a disabled and drained lifecycle workflow, no recorded ID or other Health subscription from the recorded principal in the complete Graph listing, and an exact-ID 404. It also checks that the lifecycle workflow did not change during the observation. The verifier does not capture a subscription ID for you or prove absence for an earlier owner generation. Keep provisioning and manual workflow runs paused until down. If the workflow changes, repeat verification.
+Require `VisibilityQualified`. Record its opaque `Reference` separately in
+the protected change record. A complete listing must contain the exact item
+once, and the same Graph context must read its exact ID successfully.
+The verified detail supplies the UTC expiry. Both reads and their ARM
+bracket must finish before expiry. Check the private observation's
+`expiryUtc`. Retire this qualification if a renewal, identity or deployment
+change, visibility loss or interruption occurs. Reconcile outstanding writes
+and qualify again under a fresh change record while the lease is active.
 
-After you verify subscription absence, run `azd down --environment <environment>` and confirm the displayed Azure target before proceeding. Verify that the expected resource group is absent afterward. This is a separate operator action. The template does not invoke Graph cleanup in an azd hook. Keep Key Vault soft-delete retention unless recovery or purge is separately authorized.
+After that UTC expiry, recover `$qualificationReference` from trusted custody
+and check that the matching positive file is the original, current record
+from this change window. Only then attest `TrustedQualification`.
+
+```powershell
+$post = ./scripts/Test-SubscriptionShutdown.ps1 @shutdown -Confirm `
+    -QualificationReference $qualificationReference -TrustedQualification
+```
+
+Require `QualifiedAbsenceObservedAfterExpiry`. The verifier repeats the
+eligibility checks, matches the same Graph tenant, operator and client,
+checks a complete listing for both the recorded ID and other Health
+subscriptions from this owner, and requires an exact-ID HTTP 404 with the
+[Graph error envelope](https://learn.microsoft.com/en-us/graph/errors).
+Both the point check and paired confirmation accept only the exact codes
+`ResourceNotFound` and `itemNotFound`. Every code within `innerError`,
+`innererror` or `details` must agree with the top-level code. Authorization
+errors, unknown codes, conflicting details and unrecognized error fields
+remain inconclusive even on HTTP 404. No absence receipt is produced.
+Do not infer absence or its cause from the provider message.
+The observation establishes neither continuous absence nor its cause.
+Natural expiry and separately authorized removal require independent evidence.
+
+Each observation brackets Graph with exact disabled workflow reads and
+complete terminal run inventories within five minutes. Run IDs and statuses
+must agree inside each bracket. History may age out between observations.
+The operational definition, workflow version, change time and original
+identity must still match across both. Two snapshots cannot prove continuous
+quiescence. The latest-run deployment validator cannot replace these reads.
+
+Private files `health-<shutdown-guid>-qualify.json` and
+`health-<shutdown-guid>-confirm.json` are create-only. Preserve any partial
+file and investigate before starting a fresh record. Restrict these records
+to the authorized operators. Share only status and opaque reference. The
+digest links the exact bytes and detects accidental changes. It does not
+authenticate a provider read. Never substitute manually supplied JSON or
+a recomputed digest for trusted provenance.
+
+If the CLI lacks visibility, an already approved separate inventory client
+can document equivalent paired reads under the same operator and client in
+both phases, correlated with each independently authorized ARM bracket.
+Keep that evidence in its own trusted process. The script accepts no external
+bearer tokens or imported observations. Without both phases defer down.
+Calling the verifier without phase arguments retains the private legacy
+`OwnerBoundAbsenceObserved` point observation labeled `Unqualified`. It
+cannot satisfy the paired requirement.
+
+### Interrupted provisioning
+
+The verifier recognizes reviewed operational definitions present in the
+checkout (v2 and, when integrated, v3 with matching principal, tenant and
+workflow bindings). Unknown, missing or inconsistent definitions cannot
+qualify. The two-step identity deployment can leave the same resource
+disabled with only `Await_identity_binding`. Treat `BootstrapInterrupted`
+as a hold even with zero active runs. Keep the receiver and identity available.
+Use authorized reads to reconcile the ARM deployment, last operational owner,
+Graph ID and uncertain writes. Never enable the placeholder as a repair.
+Coordinate a deliberate redeployment or separately approved recovery plan
+with the change owner. No override or recovery record authorizes down through
+this verifier.
+
+### Separate Azure cleanup
+
+After authoritative Graph reconciliation and separate authorization, run
+`azd down --environment <environment>` and confirm the displayed Azure target
+before proceeding. Record resource-group absence separately. The template
+does not invoke Graph cleanup in an azd hook. Keep Key Vault soft-delete
+retention unless recovery or purge is separately authorized.

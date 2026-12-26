@@ -228,25 +228,30 @@ function Get-HealthSubscriptionFreshnessOutcome {
     try {
         $action = Invoke-HealthArmGet -Endpoint expirationAction -WorkflowName $context.lifecycleWorkflow -RunName $run.name
         $actionStatus = Get-HealthFiniteStatus -Value $action.properties.status -Allowed @('Succeeded')
-        $expirationUtc = ConvertTo-HealthUtcTimestamp -Value $action.properties.outputs.body
+        # Only accept an inline Compose scalar or its body wrapper. Never follow output links.
+        $snapshot = $action.properties.outputs
+        if ($snapshot -is [pscustomobject] -and $snapshot.PSObject.Properties['body']) {
+            $snapshot = $snapshot.body
+        }
+        $expirationUtc = ConvertTo-HealthUtcTimestamp -Value $snapshot
         if ($actionStatus -cne 'Succeeded' -or $null -eq $expirationUtc) {
             throw 'Expiration evidence is unavailable.'
         }
         $expiration = [datetimeoffset]::ParseExact($expirationUtc, 'o', [cultureinfo]::InvariantCulture)
     }
     catch {
-        return New-AzdCheckOutcome -Status warning -Summary 'Subscription freshness is unavailable from the safe lifecycle action.' `
+        return New-AzdCheckOutcome -Status warning -Summary 'No pre-renewal snapshot is available. Creation runs do not take one.' `
             -Expected @{ state = 'fresh' } -Actual @{ state = 'unknown'; reason = 'expirationActionUnavailable' } `
-            -Evidence @{ source = 'arm.lifecycleRunAction' } -Remediation 'Inspect the exact lifecycle run and Graph subscription through an authorized path.'
+            -Evidence @{ source = 'arm.lifecycleRunAction' } -Remediation 'Check the private stage receipt and verify the exact subscription through an authorized Graph read.'
     }
 
     $remainingHours = [math]::Floor(($expiration.ToUniversalTime() - [datetimeoffset]::UtcNow).TotalHours)
-    $plannedState = if ($remainingHours -lt 0) { 'past' } elseif ($remainingHours -le 168) { 'near' } else { 'future' }
+    $snapshotState = if ($remainingHours -lt 0) { 'past' } elseif ($remainingHours -le 168) { 'near' } else { 'future' }
     New-AzdCheckOutcome -Status warning `
-        -Summary 'Current Graph subscription freshness is unknown; the lifecycle run only records a requested expiration.' `
+        -Summary 'Current Graph subscription freshness is unknown. This snapshot precedes the renewal decision.' `
         -Expected @{ state = 'fresh' } `
-        -Actual @{ state = 'unknown'; reason = 'noAuthoritativeGraphRead'; requestedExpirationUtc = $expirationUtc; requestedExpirationState = $plannedState; remainingHours = $remainingHours } `
-        -Evidence @{ source = 'arm.lifecycleRunAction'; semantics = 'requestedExpirationOnly' } `
+        -Actual @{ state = 'unknown'; reason = 'noAuthoritativeGraphRead'; preRenewalExpirationUtc = $expirationUtc; preRenewalExpirationState = $snapshotState; snapshotRemainingHours = $remainingHours } `
+        -Evidence @{ source = 'arm.lifecycleRunAction'; semantics = 'preRenewalDetailSnapshot' } `
         -Remediation 'Verify the exact owned subscription and its accepted expiration through an authorized Graph read path.'
 }
 

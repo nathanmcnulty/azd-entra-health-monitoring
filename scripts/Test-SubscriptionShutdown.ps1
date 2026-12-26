@@ -46,6 +46,56 @@ function Assert-UniqueShutdownJsonProperties([Text.Json.JsonElement] $Element) {
     }
 }
 
+function Assert-ShutdownAbsenceError {
+    param([Text.Json.JsonElement] $Node, [string] $ExpectedCode, [switch] $Inner)
+
+    # The exact-ID endpoint may conceal a denial behind HTTP 404. Human-readable
+    # messages never establish absence. Require ordinal codes throughout the tree.
+    if ($Node.ValueKind -ne [Text.Json.JsonValueKind]::Object -or @($Node.EnumerateObject()).Count -eq 0) {
+        throw 'Invalid Graph error object.'
+    }
+    $code = [Text.Json.JsonElement]::new()
+    $message = [Text.Json.JsonElement]::new()
+    $hasCode = $Node.TryGetProperty('code', [ref]$code)
+    $hasMessage = $Node.TryGetProperty('message', [ref]$message)
+    if (-not $Inner -and (-not $hasCode -or -not $hasMessage)) {
+        throw 'Incomplete Graph error.'
+    }
+    if ($hasMessage -and (-not $hasCode -or $message.ValueKind -ne [Text.Json.JsonValueKind]::String)) {
+        throw 'Ambiguous Graph error message.'
+    }
+    if ($hasCode) {
+        if ($code.ValueKind -ne [Text.Json.JsonValueKind]::String) { throw 'Invalid Graph error code.' }
+        $value = $code.GetString()
+        if (-not ($value.Equals('ResourceNotFound') -or $value.Equals('itemNotFound')) -or
+            ($ExpectedCode -and -not $value.Equals($ExpectedCode))) {
+            throw 'Unrecognized or conflicting Graph absence code.'
+        }
+        $ExpectedCode = $value
+    }
+
+    # Permit diagnostic metadata only as strings. Do not ignore arbitrary
+    # extension objects, alternate status fields or a second error channel.
+    foreach ($property in $Node.EnumerateObject()) {
+        $name = $property.Name
+        $child = $property.Value
+        if ($name.Equals('code') -or $name.Equals('message')) { continue }
+        if ($name.Equals('innerError') -or $name.Equals('innererror')) {
+            Assert-ShutdownAbsenceError $child $ExpectedCode -Inner
+        } elseif ($name.Equals('details')) {
+            if ($child.ValueKind -ne [Text.Json.JsonValueKind]::Array) { throw 'Invalid Graph error details.' }
+            foreach ($detail in $child.EnumerateArray()) {
+                Assert-ShutdownAbsenceError $detail $ExpectedCode
+            }
+        } elseif ($name.Equals('target') -or ($Inner -and
+                ($name.Equals('date') -or $name.Equals('request-id') -or $name.Equals('client-request-id')))) {
+            if ($child.ValueKind -ne [Text.Json.JsonValueKind]::String) { throw 'Invalid Graph error metadata.' }
+        } else {
+            throw 'Unexpected Graph error field.'
+        }
+    }
+}
+
 function Read-ShutdownResponse([uri] $Uri, [string] $Token, [string] $Operation, [switch] $AllowNotFound) {
     try {
         $response = Invoke-WebRequest -Method Get -Uri $Uri -Headers @{ Authorization = "Bearer $Token" } `
@@ -63,18 +113,10 @@ function Read-ShutdownResponse([uri] $Uri, [string] $Token, [string] $Operation,
             Assert-UniqueShutdownJsonProperties $root
             if ($notFound) {
                 $graphError = [Text.Json.JsonElement]::new()
-                $code = [Text.Json.JsonElement]::new()
-                $message = [Text.Json.JsonElement]::new()
-                if (@($root.EnumerateObject()).Count -ne 1 -or
-                    -not $root.TryGetProperty('error', [ref]$graphError) -or
-                    $graphError.ValueKind -ne [Text.Json.JsonValueKind]::Object -or
-                    -not $graphError.TryGetProperty('code', [ref]$code) -or
-                    $code.ValueKind -ne [Text.Json.JsonValueKind]::String -or
-                    [string]::IsNullOrWhiteSpace($code.GetString()) -or
-                    -not $graphError.TryGetProperty('message', [ref]$message) -or
-                    $message.ValueKind -ne [Text.Json.JsonValueKind]::String) {
-                    throw "$Operation returned an invalid Graph error envelope."
+                if (@($root.EnumerateObject()).Count -ne 1 -or -not $root.TryGetProperty('error', [ref]$graphError)) {
+                    throw 'Invalid Graph error envelope.'
                 }
+                Assert-ShutdownAbsenceError $graphError
                 return $null
             }
             foreach ($property in $root.EnumerateObject()) {
@@ -85,7 +127,7 @@ function Read-ShutdownResponse([uri] $Uri, [string] $Token, [string] $Operation,
         finally { $document.Dispose() }
     }
     catch {
-        if ($notFound) { throw "$Operation returned HTTP 404 without an unambiguous Graph error envelope." }
+        if ($notFound) { throw "$Operation returned HTTP 404 without an unambiguous Graph absence code and envelope." }
         throw "$Operation returned invalid or ambiguous JSON."
     }
 }

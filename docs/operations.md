@@ -151,7 +151,12 @@ eligibility checks, matches the same Graph tenant, operator and client,
 checks a complete listing for both the recorded ID and other Health
 subscriptions from this owner, and requires an exact-ID HTTP 404 with the
 [Graph error envelope](https://learn.microsoft.com/en-us/graph/errors).
-Denied, malformed, incomplete or ambiguous results remain inconclusive.
+Both the point check and paired confirmation accept only the exact codes
+`ResourceNotFound` and `itemNotFound`. Every code within `innerError`,
+`innererror` or `details` must agree with the top-level code. Authorization
+errors, unknown codes, conflicting details and unrecognized error fields
+remain inconclusive even on HTTP 404. No absence receipt is produced.
+Do not infer absence or its cause from the provider message.
 The observation establishes neither continuous absence nor its cause.
 Natural expiry and separately authorized removal require independent evidence.
 

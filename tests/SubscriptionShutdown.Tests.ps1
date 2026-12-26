@@ -585,6 +585,62 @@ Describe 'Health pre-down subscription verification' {
             Should -Invoke Invoke-WebRequest -Times 3 -Exactly -ParameterFilter { $Uri.Host -eq 'graph.microsoft.com' }
         }
 
+        It 'rejects <Kind> on both exact-ID 404 paths without issuing absence evidence' -ForEach @(
+            @{ Kind='authorization denial'; ErrorJson='{"code":"Authorization_RequestDenied","message":"synthetic-private"}' }
+            @{ Kind='access denial'; ErrorJson='{"code":"accessDenied","message":"synthetic-private"}' }
+            @{ Kind='unknown code'; ErrorJson='{"code":"NewNotFound","message":"synthetic-private"}' }
+            @{ Kind='case variant'; ErrorJson='{"code":"resourcenotfound","message":"synthetic-private"}' }
+            @{ Kind='code suffix'; ErrorJson='{"code":"itemNotFound ","message":"synthetic-private"}' }
+            @{ Kind='embedded null'; ErrorJson='{"code":"item\u0000NotFound","message":"synthetic-private"}' }
+            @{ Kind='outer denial with nested absence'; ErrorJson='{"code":"accessDenied","message":"synthetic-private","innerError":{"code":"itemNotFound"}}' }
+            @{ Kind='nested denial'; ErrorJson='{"code":"ResourceNotFound","message":"synthetic-private","innerError":{"code":"Authorization_RequestDenied"}}' }
+            @{ Kind='deep unknown'; ErrorJson='{"code":"itemNotFound","message":"synthetic-private","innererror":{"request-id":"private","innerError":{"code":"other"}}}' }
+            @{ Kind='conflicting recognized codes'; ErrorJson='{"code":"ResourceNotFound","message":"synthetic-private","innerError":{"code":"itemNotFound"}}' }
+            @{ Kind='contradictory second detail'; ErrorJson='{"code":"itemNotFound","message":"synthetic-private","details":[{"code":"itemNotFound","message":"x"},{"code":"accessDenied","message":"y"}]}' }
+            @{ Kind='denial below matching detail'; ErrorJson='{"code":"itemNotFound","message":"synthetic-private","details":[{"code":"itemNotFound","message":"x","innererror":{"code":"Forbidden"}}]}' }
+            @{ Kind='duplicate nested fields'; ErrorJson='{"code":"itemNotFound","message":"synthetic-private","innerError":{"code":"itemNotFound","Code":"Denied"}}' }
+            @{ Kind='malformed inner code'; ErrorJson='{"code":"ResourceNotFound","message":"synthetic-private","innererror":{"code":["ResourceNotFound"]}}' }
+            @{ Kind='malformed inner error'; ErrorJson='{"code":"itemNotFound","message":"synthetic-private","innerError":null}' }
+            @{ Kind='malformed details'; ErrorJson='{"code":"itemNotFound","message":"synthetic-private","details":{"code":"itemNotFound"}}' }
+            @{ Kind='incomplete detail'; ErrorJson='{"code":"itemNotFound","message":"synthetic-private","details":[{"message":"x"}]}' }
+            @{ Kind='alternate status'; ErrorJson='{"code":"ResourceNotFound","message":"synthetic-private","status":403}' }
+            @{ Kind='unrecognized extension'; ErrorJson='{"code":"itemNotFound","message":"synthetic-private","other":{"code":"Authorization_RequestDenied"}}' }
+            @{ Kind='object in diagnostic field'; ErrorJson='{"code":"ResourceNotFound","message":"synthetic-private","innerError":{"request-id":{"code":"accessDenied"}}}' }
+        ) {
+            $proof = & $shutdown @pair -Qualify
+            Set-SyntheticAbsence
+            $fixture.ExactRaw = '{"error":' + $ErrorJson + '}'
+            { & $shutdown @target } | Should -Throw '*HTTP 404 without an unambiguous Graph absence code*'
+            { & $shutdown @pair -Confirm -TrustedQualification -QualificationReference $proof.Reference } | Should -Throw '*inconclusive*'
+            Test-Path $postPath | Should -BeFalse
+            @(Get-ChildItem -LiteralPath $folder -Force).Count | Should -Be 1
+            (Get-FileHash $positivePath).Hash.ToLowerInvariant() | Should -BeExactly $proof.Reference
+        }
+
+        It 'accepts only concordant <_> diagnostics after a rejected denial on the same qualification' -ForEach @(
+            'ResourceNotFound', 'itemNotFound'
+        ) {
+            $absenceCode = $_
+            $proof = & $shutdown @pair -Qualify
+            Set-SyntheticAbsence
+            $fixture.Exact.error.code = 'Authorization_RequestDenied'
+            { & $shutdown @pair -Confirm -TrustedQualification -QualificationReference $proof.Reference } | Should -Throw '*inconclusive*'
+            Test-Path $postPath | Should -BeFalse
+
+            $fixture.Exact.error = @{
+                code = $absenceCode
+                message = 'synthetic-private'
+                innerError = @{ date='2030-01-03T00:00:00Z'; 'request-id'='synthetic-id'; 'client-request-id'='synthetic-id' }
+                details = @(@{ code=$absenceCode; message='synthetic-private'; innererror=@{ code=$absenceCode } })
+            }
+            (& $shutdown @target).Result | Should -BeExactly 'OwnerBoundAbsenceObserved'
+            $post = & $shutdown @pair -Confirm -TrustedQualification -QualificationReference $proof.Reference
+            $post.Result | Should -BeExactly 'QualifiedAbsenceObservedAfterExpiry'
+            $text = Get-Content $postPath -Raw
+            ($text | ConvertFrom-Json).cause | Should -BeExactly 'Unknown'
+            $text | Should -Not -Match 'synthetic|request-id|innererror|message|ResourceNotFound|itemNotFound'
+        }
+
         It 'rejects inconclusive post observations for <_>' -ForEach @(
             'exactListed','otherOwned','denied','throttled','ambiguous404','stillPresent','active','runDrift','versionDrift'
         ) {

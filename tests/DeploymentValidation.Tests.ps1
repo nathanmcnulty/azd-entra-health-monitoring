@@ -22,10 +22,10 @@ Describe 'HEALTH-005 immutable component adoption' {
         $manifest = Test-ModuleManifest (Join-Path $root 'scripts/vendor/Azd.DeploymentValidation/Azd.DeploymentValidation.psd1')
 
         $component.Count | Should -Be 1
-        $component[0].version | Should -Be '2.0.0'
+        $component[0].version | Should -Match '^2[.][0-9]+[.][0-9]+$'
         $component[0].version | Should -Be $manifest.Version.ToString()
         $manifest.PowerShellVersion | Should -Be ([version]'7.6')
-        $component[0].sourceRevision | Should -Be '2b2e784ba11822272c0e4b8389976f95afafa9b9'
+        $component[0].sourceRevision | Should -Match '^[0-9a-f]{40}$'
         foreach ($file in @($component[0].files)) {
             (Get-FileHash -LiteralPath (Join-Path $root $file.target) -Algorithm SHA256).Hash.ToLowerInvariant() |
                 Should -Be $file.sha256

@@ -320,13 +320,13 @@ Describe 'HEALTH-005 subscription freshness' {
         }
     }
 
-    It 'keeps actual freshness unknown while qualifying requested expiration evidence' -ForEach @(
-        @{ OffsetHours=240; RequestedState='future' },
-        @{ OffsetHours=48; RequestedState='near' },
-        @{ OffsetHours=-1; RequestedState='past' }
+    It 'keeps actual freshness unknown while qualifying pre-renewal detail evidence' -ForEach @(
+        @{ OffsetHours=240; SnapshotState='future' },
+        @{ OffsetHours=48; SnapshotState='near' },
+        @{ OffsetHours=-1; SnapshotState='past' }
     ) {
-        InModuleScope Health.Validation -Parameters @{ OffsetHours=$OffsetHours; RequestedState=$RequestedState } {
-            param($OffsetHours, $RequestedState)
+        InModuleScope Health.Validation -Parameters @{ OffsetHours=$OffsetHours; SnapshotState=$SnapshotState } {
+            param($OffsetHours, $SnapshotState)
             Mock Get-HealthValidationContext { [pscustomobject]@{ lifecycleWorkflow='lifecycle' } }
             Mock Get-HealthLatestWorkflowRun { [pscustomobject]@{ name='run-1' } }
             Mock Invoke-HealthArmGet {
@@ -339,12 +339,29 @@ Describe 'HEALTH-005 subscription freshness' {
             $result.status | Should -Be 'warning'
             $result.actual.state | Should -Be 'unknown'
             $result.actual.reason | Should -Be 'noAuthoritativeGraphRead'
-            $result.actual.requestedExpirationState | Should -Be $RequestedState
-            $result.evidence.semantics | Should -Be 'requestedExpirationOnly'
+            $result.actual.preRenewalExpirationState | Should -Be $SnapshotState
+            $result.evidence.semantics | Should -Be 'preRenewalDetailSnapshot'
         }
     }
 
-    It 'accepts actual REST JSON DateTime requested-expiration evidence without promoting freshness' {
+    It 'accepts a scalar snapshot without exposing the run or accepting it as current' {
+        InModuleScope Health.Validation {
+            Mock Get-HealthValidationContext { [pscustomobject]@{ lifecycleWorkflow='lifecycle' } }
+            Mock Get-HealthLatestWorkflowRun { [pscustomobject]@{ name='private-run' } }
+            Mock Invoke-HealthArmGet {
+                [pscustomobject]@{ properties=[pscustomobject]@{
+                    status='Succeeded'
+                    outputs='2027-01-01T02:00:00+02:00'
+                } }
+            }
+            $result = Get-HealthSubscriptionFreshnessOutcome
+            $result.actual.preRenewalExpirationUtc | Should -Be '2027-01-01T00:00:00.0000000Z'
+            $result.actual.state | Should -Be 'unknown'
+            ($result | ConvertTo-Json -Depth 10) | Should -Not -Match 'private-run|requestedExpiration'
+        }
+    }
+
+    It 'accepts actual REST JSON DateTime pre-renewal detail evidence without promoting freshness' {
         $action = ConvertFrom-InvokeRestMethodJson '{"properties":{"status":"Succeeded","outputs":{"body":"2027-01-01T00:00:00Z"}}}'
         $action.properties.outputs.body.GetType().FullName | Should -Be 'System.DateTime'
 
@@ -358,7 +375,7 @@ Describe 'HEALTH-005 subscription freshness' {
 
             $result.status | Should -Be 'warning'
             $result.actual.state | Should -Be 'unknown'
-            $result.actual.requestedExpirationUtc | Should -Be '2027-01-01T00:00:00.0000000Z'
+            $result.actual.preRenewalExpirationUtc | Should -Be '2027-01-01T00:00:00.0000000Z'
         }
     }
 }
@@ -534,7 +551,7 @@ Describe 'HEALTH-005 source authority boundaries' {
         $root = Split-Path -Parent $PSScriptRoot
         $module = Get-Content -LiteralPath (Join-Path $root 'scripts/Health.Validation.psm1') -Raw
         $workflow = Get-Content -LiteralPath (Join-Path $root 'infra/workflow-definition.json') -Raw
-        $lifecycle = Get-Content -LiteralPath (Join-Path $root 'infra/lifecycle-workflow-definition.v2.json') -Raw
+        $lifecycle = Get-Content -LiteralPath (Join-Path $root 'infra/lifecycle-workflow-definition.v3.json') -Raw
         $readme = Get-Content -LiteralPath (Join-Path $root 'README.md') -Raw
 
         $module | Should -Match 'Invoke-RestMethod -Method Get'

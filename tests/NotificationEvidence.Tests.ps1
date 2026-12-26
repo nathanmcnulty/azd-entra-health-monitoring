@@ -1,7 +1,7 @@
 BeforeAll {
     $infra = Join-Path (Split-Path $PSScriptRoot -Parent) 'infra'
     $receiver = Get-Content -LiteralPath (Join-Path $infra 'workflow-definition.json') -Raw | ConvertFrom-Json -AsHashtable
-    $lifecycle = Get-Content -LiteralPath (Join-Path $infra 'lifecycle-workflow-definition.json') -Raw | ConvertFrom-Json -AsHashtable
+    $lifecycle = Get-Content -LiteralPath (Join-Path $infra 'lifecycle-workflow-definition.v3.json') -Raw | ConvertFrom-Json -AsHashtable
     $validation = $receiver.actions.Check_for_validation_token
     $processing = $validation.else.actions
     $loop = $processing.Check_for_notifications.actions.For_each_notification
@@ -68,24 +68,25 @@ Describe 'Native notification evidence boundaries' {
     It 'uses detail expiration for the renewal decision and sends a distinct PATCH request' {
         $existing.expression.equals | Should -Be @("@outputs('Has_callback_subscription')", $false)
         $existing.actions.Create_subscription.inputs.method | Should -Be 'POST'
-        $detail.Compose_expiration.inputs | Should -BeExactly "@body('Get_subscription_by_id')?['expirationDateTime']"
+        $detail.Compose_expiration.inputs | Should -BeExactly "@outputs('Record_inspect')?['observedExpirationUtc']"
         $detail.Check_expiring_soon.runAfter.Compose_expiration | Should -Be @('Succeeded')
         $detail.Check_expiring_soon.expression.lessOrEquals | Should -Be @("@ticks(outputs('Compose_expiration'))", '@ticks(addDays(utcNow(), 10))')
-        $renewal.Renew_subscription.runAfter.Reauthorize_subscription | Should -Be @('Succeeded', 'Failed')
+        $renewal.Contains('Reauthorize_subscription') | Should -BeFalse
+        $renewal.Renew_subscription.runAfter.Count | Should -Be 0
         $renewal.Renew_subscription.inputs.method | Should -Be 'PATCH'
-        $renewal.Renew_subscription.inputs.body.expirationDateTime | Should -BeExactly '@{addMinutes(utcNow(), 42300)}'
+        $renewal.Renew_subscription.inputs.body.expirationDateTime | Should -BeExactly "@outputs('Compose_requested_expiration')"
     }
 
     It 'keeps failed renewal failed after either outcome of the warning branch' {
         $window = $renewal.Check_warning_window
-        $window.runAfter.Renew_subscription | Should -Be @('Failed')
+        $window.runAfter.Renew_subscription | Should -Be @('Failed','TimedOut')
         $window.expression.lessOrEquals | Should -Be @("@ticks(outputs('Compose_expiration'))", '@ticks(addDays(utcNow(), 7))')
         $window.actions.Relay_lifecycle_warning.inputs.uri | Should -BeExactly "@parameters('NotificationUrl')"
         $window.actions.Relay_lifecycle_warning.inputs.body.internalMessage.clientState | Should -BeExactly "@parameters('GraphSubscriptionClientState')"
         $window.else.actions.Count | Should -Be 0
         $failure = $renewal.Fail_on_renewal_failure
         $failure.type | Should -Be 'Terminate'
-        $failure.runAfter.Check_warning_window | Should -Be @('Succeeded', 'Failed')
+        $failure.runAfter.Check_warning_window | Should -Be @('Succeeded', 'Failed', 'TimedOut')
         $failure.inputs.runStatus | Should -Be 'Failed'
     }
 }

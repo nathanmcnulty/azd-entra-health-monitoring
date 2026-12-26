@@ -9,7 +9,7 @@ BeforeAll {
 }
 
 Describe 'Health #17 offline successor profile' {
-    It 'separately pins the deployed successor to an exact ancestor without changing M1 selection' {
+    It 'separately pins the historical successor to an exact ancestor without changing M1 selection' {
         $v1 = Get-HealthFixturePlan -RepositoryRoot $repoRoot
         $v2 = Get-HealthFixturePlan -RepositoryRoot $repoRoot -ProfilePath $v2Path
         $v1.Profile.profileVersion | Should -BeExactly '1.0.0'
@@ -24,7 +24,7 @@ Describe 'Health #17 offline successor profile' {
         $v2.SourceHashes[$v2SourcePath] | Should -BeExactly (Get-FileHash -LiteralPath (Join-Path $repoRoot $v2SourcePath) -Algorithm SHA256).Hash
         $v2.Cases[2].source | Should -BeExactly $v2SourcePath
         Get-Content -LiteralPath (Join-Path $repoRoot 'infra/main.bicep') -Raw |
-            Should -Match "loadTextContent\('lifecycle-workflow-definition\.v2\.json'\)"
+            Should -Match "loadTextContent\('lifecycle-workflow-definition\.v3\.json'\)"
     }
 
     It 'exports only the modeled successor requests and derives its conservative budget from the graph' {

@@ -69,6 +69,12 @@ never proves that a recipient saw a Teams message.
 
 Use `azd hooks run postprovision` to resume Teams consent or bootstrap steps after an interrupted run. See [operations](docs/operations.md) for status and troubleshooting.
 
+## Upgrade an existing project
+
+Use the reviewed target release to preview and apply a local file upgrade.
+The helper preserves azd environment and ownership state. See
+[standalone upgrades and release notices](docs/solution-upgrades.md).
+
 ## Documentation
 
 | Guide | Use it for |

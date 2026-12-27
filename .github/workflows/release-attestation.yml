@@ -66,6 +66,7 @@ jobs:
             exit 1
           fi
           echo "commit=${tag_commit}" >> "${GITHUB_OUTPUT}"
+          echo "tag_object=${tag_sha}" >> "${GITHUB_OUTPUT}"
 
       - name: Create deterministic source release bundle
         id: bundle
@@ -87,11 +88,36 @@ jobs:
           echo "path=${archive}" >> "${GITHUB_OUTPUT}"
           echo "name=${repository}-${safe_tag}" >> "${GITHUB_OUTPUT}"
 
+      - name: Generate optional solution update notice
+        id: update_notice
+        shell: bash
+        env:
+          VERIFIED_COMMIT: ${{ steps.verify_tag.outputs.commit }}
+          VERIFIED_TAG_OBJECT: ${{ steps.verify_tag.outputs.tag_object }}
+          ARCHIVE: ${{ steps.bundle.outputs.path }}
+        run: |
+          set -euo pipefail
+          test -s "${ARCHIVE}"
+          [[ "${VERIFIED_TAG_OBJECT}" =~ ^[0-9a-f]{40}$ ]]
+          notice="${RUNNER_TEMP}/azd-solution-update.json"
+          python3 -B scripts/solution_release.py --from-tag "${GITHUB_REF#refs/tags/}" "${VERIFIED_COMMIT}" "${VERIFIED_TAG_OBJECT}" > "${notice}"
+          if [[ -s "${notice}" ]]; then
+            echo "path=${notice}" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Attest solution update notice
+        if: steps.update_notice.outputs.path != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ steps.update_notice.outputs.path }}
+
       - name: Upload source release bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.bundle.outputs.name }}
-          path: ${{ steps.bundle.outputs.path }}
+          path: |
+            ${{ steps.bundle.outputs.path }}
+            ${{ steps.update_notice.outputs.path }}
           if-no-files-found: error
           retention-days: 90
 

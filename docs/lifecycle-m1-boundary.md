@@ -13,11 +13,18 @@ Two profiles have different roles:
 - The vendored `Azd.LifecycleQualification/profiles/health-logic-fixture.v1.json`
   defines the separate qualification contract and case accounting policy.
 
-The component lock pins the locally reviewed Reference revision. Consumers use
-vendored files; no runtime Reference fetch is introduced. Original source bytes,
-generated definitions, case configuration, qualification profile, orchestration
-and component lock have distinct bindings. Hashes establish correlation with
-supplied bytes, not authenticated producer provenance or permission.
+The original Reference pin was `822022038c6016f3f325210971e09987fdd0894b`.
+That revision is no longer available. For this offline fixture only, the
+component lock points to the [Health recovery snapshot](https://github.com/nathanmcnulty/azd-entra-health-monitoring/commit/1a7a388e18a048885523ee1ab98442fb18c427e5)
+that first added the nine vendored files. The snapshot matches all nine locked
+hashes and preserves the component version. It recovers the exact fixture bytes.
+It does not recover the original Reference commit or establish original
+provenance, a signed component release, or provider-connected qualification.
+
+The fixture uses the vendored files locally. Source bytes, generated definitions,
+case configuration, qualification profile, orchestration and component lock
+have distinct bindings. Evidence remains tied to the exact lock bytes used
+when it was generated.
 
 `Get-LifecycleQualificationPlan.ps1` is a disabled orchestration skeleton. Its
 successful exit means only that a plan was rendered. It has no execution switch
